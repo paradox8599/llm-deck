@@ -1,0 +1,11 @@
+node_modules/
+.local/
+var/
+config.toml
+*.sqlite*
+*.sqlite3
+*.log
+.env
+.env.*
+*.token
+exports/

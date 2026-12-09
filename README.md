@@ -1,0 +1,82 @@
+# LLM Deck
+
+一个运行在全屏终端里的本地推理控制台。一个 CLI 可以启动 llama-swap、只附着监控，或在没有 GPU 的机器上模拟整套工作负载。界面直接使用 OpenTUI Core，数据采集与请求存储不依赖渲染器。
+
+## 在 macOS 预览
+
+```sh
+cd llm-deck
+bun run mock
+```
+
+首次从源码安装时先运行 `bun install --frozen-lockfile`。已在 Bun 1.4.5 下构建。在支持 UTF-8、Braille 字符与全屏模式的终端里运行，推荐至少 110 列 × 35 行。
+
+模拟器以 RTX 4090、62 GiB RAM 和 Qwen4-35B-A3B 为主，预置请求和 24 小时曲线，每 14 秒生成一条新请求。模拟数据使用内存库；只有主动导出 CSV 才会写文件。
+
+## Ubuntu：启动或附着
+
+```sh
+bun install --frozen-lockfile
+cp config.example.toml config.toml
+# 将 config.toml 中的 server.binary、server.config 指向本机程序和已有的 llama-swap YAML。
+bun run start
+```
+
+| 命令 | 行为 |
+| --- | --- |
+| `bun run src/cli.ts` | 托管 llama-swap，等待 `/v1/models` 就绪，全屏监控 |
+| `bun run src/cli.ts --plain` | 相同的托管和持久化，以文本日志替代 TUI |
+| `bun run src/cli.ts --attach --listen 127.0.0.1:8080` | 不启停已有服务；API 不可达时仍监控硬件并退避重试 |
+| `bun run src/cli.ts --monitor` | `--attach` 的别名 |
+| `bun run src/cli.ts --config ./deck.toml --tunnel` | 读取指定配置，服务就绪后再托管 cloudflared |
+| `bun run src/cli.ts --help` / `--version` | 帮助 / 版本 |
+
+`--listen` 优先于 `server.listen`，默认 `127.0.0.1:8080`。配置中的相对路径均相对于 TOML 所在目录；未指定 `--config` 时优先读当前目录的 `config.toml`，没有则用默认值。托管模式会传 `-config`、`-listen`，配置 `server.config_dir` 时加 `-config-dir`；所安装的 llama-swap 需支持所选参数。隧道默认关闭，只有托管模式下的 `--tunnel` 或 `tunnel.enabled = true` 才会启动。生成命令参数数组后直接执行，无需 shell 引号。
+
+在 Linux 上，启动器为托管服务分别创建进程组。`q`、Ctrl-C、SIGINT、SIGTERM 或 SIGHUP 会触发最后一次串行轮询并写库，随后通知整个进程组退出。退出时还会检查 `/proc`，将托管会话内的其他进程组、子进程另起的 worker 组一并清理；超时再强制结束。附着模式只关闭采集器。
+
+## 面板与快捷键
+
+| 页面 | 操作 |
+| --- | --- |
+| `1` 状态大屏 | `←` / `→` / `r` 切换 15s、1m、5m、15m、1h、6h、24h；`PgUp/PgDn` 在小屏滚动图区；`j/k` 或 `↑/↓` 选择底部固定五行中的请求 |
+| `2` 请求与统计 | `←/→` 切换本次、今日、滚动七天、全部；`m` 轮换该时段内的模型；`[` / `]` 滚动模型统计；`e` 导出当前时段和模型的全部匹配行 |
+| 请求表 | `j/k`、`↑/↓` 移动；`PgUp/PgDn` 翻页；`g/G` 首行/末行；`Enter` 打开详情、`Esc` 返回 |
+| `3` 缓存·进程·日志 | `PgUp/PgDn` 滚动缓存与进程榜；空格冻结当前日志快照，再按恢复实时滚动；暂停时 `↑/↓` 回看 |
+| 全局 | `1/2/3` 切页；`q` 或 Ctrl-C 退出 |
+
+底层页面在详情弹窗打开时整页隐藏。宽屏并排展示三张状态卡和四张双曲线图；窄屏改为纵向滚动，最近五条请求独立固定于下方。
+
+请求详情使用本地 24 小时制时间。历史库只保存 MTP 接受率；缺少逐请求草稿计数、检查点大小或逐进程 GPU 利用率时，对应字段显示 `—`，不会用当前任务或整卡数据代填。
+
+## 数据来源和统计口径
+
+- **GPU**：设备 0 的 `nvidia-smi` 常驻流每 500 ms 读取一次，进程榜独立低频查询。显存带宽指标是 `utilization.memory` 的忙碌百分比，不是 GB/s。功耗按相邻两次采样用梯形法累计为 Wh；撞墙占比按可用限频掩码样本计。V1 不写任何功耗或频率控制项。
+- **主机**：从 `/proc/stat` 差分计算 CPU 利用率，`/proc/meminfo` 提供内存与 Swap，CPU 频率读取 `/proc/cpuinfo` 或 cpufreq，封装功耗差分读取 RAPL。无 NVIDIA 设备、无 `/proc`、无计数器权限或接口不提供的值显示为 `—`。
+- **推理接口**：读取 llama-swap 的 `/v1/models`、`/running`、`/api/metrics/activity`，从 `/running` 或 `server.workers` 定位本机 worker，读取 Strata `/metrics?requests=all`、Flyx `/v1/telemetry`。缺少 worker 数据时仍保存可用 HTTP 记录；无可靠匹配时保留未知字段。
+- **请求库**：默认 `var/data/requests.sqlite`，使用 SQLite WAL 和 `synchronous=NORMAL`。按模型、完成时间（默认相差不超过 5 秒）和双方已知的 token 数匹配；候选不唯一时不认领。晚到的引擎记录可以补齐既有请求，单条记录只认领一次。Done、Error、Stopped、Trunc 分开计数；缓存率为同有缓存和输入计数的请求 `Σcached / Σinput`。缺测不算零。今日按本地零点划分。
+- **会话与模型统计**：首页按整个会话，Tab 2 按所选时段、模型，逐请求计算 Prefill 耗时 P50/P95（秒）、Decode 速度均值/P50（tok/s）。两页请求表使用相同列，两个阶段均列出「耗时 / 速度」。优先显示引擎实测耗时；`≈` 表示用未缓存输入或输出 token 数除以对应吞吐推算，条件不足显示 `—`。缓存命中率按 token 加权。
+- **图表**：145 列起四图并排，中屏使用 2×2。百分比轴固定 0–100%，内存和显存按设备容量、功耗按功率上限绘制；温度一般为 20–95°C，Decode 以零为起点。短窗显示 500 ms 原始点，较早的历史使用固定容量的分桶均值。左轴为琥珀色、右轴为青色；同一字符格内出现两条曲线时用亮色标出。曲线只保存在本次运行的内存中。
+- **文件**：每次非模拟运行独立写入 `var/log/`；Tab 3 保留最近 240 行本次运行日志。附着时无法读取其他进程的 stdout/stderr，显示本面板的采集日志。CSV 导出到 `var/data/exports/`，模拟导出带 `mock-` 前缀。
+
+## 代码与验证
+
+```text
+src/cli.ts                       单入口、模式选择、退出顺序
+src/config.ts · types.ts          TOML 和采集快照类型
+src/supervisor/                  子进程、就绪检查和日志
+src/collectors/                  NVIDIA、Linux 主机、HTTP、模拟器
+src/store/                       请求 SQLite、指标匹配、环形时间序列
+src/ui/app.ts · theme.ts          常驻栏、导航、主题
+src/ui/components/ · views/       Braille 图表、模态视图和三个页面
+tests/                           解析、持久化、匹配、渲染与进程测试
+```
+
+```sh
+bun run typecheck
+bun test
+bun run src/cli.ts --help
+python3 tests/smoke-pty.py
+```
+
+伪终端冒烟使用 Python 标准库，无需 GPU、服务二进制或外部 API；检查宽窄屏、页签、详情、窗口缩放以及 `q` / SIGINT 恢复终端和退出。

@@ -1,0 +1,19 @@
+[server]
+binary = "llama-swap"
+config = "./llama-swap.yaml"
+# config_dir = "./models.d"
+listen = "127.0.0.1:8080"
+# 若 /running 未公布 worker 地址，可显式指定本机 HTTP origin。
+# 例如：workers = ["http://127.0.0.1:5800", "http://127.0.0.1:5801"]
+workers = []
+
+[tunnel]
+enabled = false
+binary = "cloudflared"
+# 默认参数：tunnel --url http://<本地监听地址>
+# 具名隧道示例：
+# args = ["tunnel", "run", "my-inference"]
+
+[storage]
+data_dir = "./var/data"
+log_dir = "./var/log"

@@ -1,0 +1,15 @@
+import type { RequestRow } from "../../types";
+import { panel, text, type Screen } from "../layout";
+import { palette as p } from "../theme";
+import { requestTable } from "./request-table";
+
+export function recentRequests(s: Screen, height: number) {
+  const root = panel(s, "最近请求", { width: s.width, height });
+  const summary = text(s, root, 1, p.cyan);
+  const capacity = Math.max(0, height - 4); // borders, summary and table header
+  const table = requestTable(s, root, capacity);
+  return { root, capacity, update(rows: RequestRow[], selected: number, stats: string) {
+    summary.content = stats;
+    table.update(rows, selected);
+  } };
+}

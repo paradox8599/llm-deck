@@ -1,0 +1,190 @@
+import { expect, test } from "bun:test";
+import { parseColor } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
+import { startMock } from "../src/collectors/mock";
+import { RequestStore } from "../src/store/db";
+import { TimeSeries } from "../src/store/timeseries";
+import type { Snapshot } from "../src/types";
+import { mountUI } from "../src/ui/app";
+import { palette } from "../src/ui/theme";
+
+const plotTitles = [
+  ["KV 驻留", "MTP 接受率", "GPU 核心 / 带宽"],
+  ["GPU 核心频率", "GPU 功耗", "GPU 温度 / 风扇"],
+  ["CPU 利用率", "CPU 功耗", "RAM / Swap"],
+];
+const cells = (line: string) => line.split("│ │");
+const rightEdge = (cell: string) => Bun.stringWidth(cell.trimEnd());
+
+async function open(width: number, height: number) {
+  const term = await createTestRenderer({ width, height, kittyKeyboard: true });
+  const state: Snapshot = { started: Date.now() - 360_000, service: "", gpu: {}, host: {},
+    engine: { online: false, cache: [] }, processes: [], logs: [] };
+  const db = new RequestStore(":memory:", state.started), series = new TimeSeries();
+  startMock(state, p => series.add(p), r => db.put(r), () => {})();
+  state.host.wh = 0.19;
+  state.gpu.wh = 1.23;
+  const stop = await mountUI(term.renderer, { state, db, series, exportCsv: () => "" }, error => { throw error; });
+  await term.flush();
+  return { state, db, term, rows: () => term.captureCharFrame().trimEnd().split("\n"),
+    async close() { await stop(); db.close(); } };
+}
+
+for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 16], [120, 40, 5], [74, 28, 3]]) {
+  test(`${width}×${height}: requests fill the panel and selection is limited to its ${capacity} rows`, async () => {
+    const { term, db, rows, close } = await open(width, height);
+    try {
+      const lines = rows(), recent = lines.findIndex(row => row.includes("最近请求"));
+      const first = recent + 3, last = first + capacity - 1;
+      expect(lines).toHaveLength(height);
+      expect(lines[recent + 1]).toContain(`最新 ${capacity} / ${capacity}`);
+      expect(lines[recent + 2]).toMatch(/时间.+状态.+模型.+输入 \(缓存%\).+输出.+总耗时/);
+      expect(lines.slice(first, last + 1).every(row => /\d\d:\d\d:\d\d/.test(row))).toBe(true);
+      expect(lines[last + 1]).toMatch(/^└/);
+      expect(last + 1).toBe(height - 2);
+      expect(lines[first]).toContain("▸");
+      expect(Bun.stringWidth(lines[last]!)).toBe(width);
+      const selected = term.captureSpans().lines[first]!.spans.find(span => span.text.includes("▸"));
+      expect(selected?.width).toBe(width - 4);
+
+      term.mockInput.pressArrow("up");
+      await term.flush();
+      expect(rows()[first]).toContain("▸");
+      for (let i = 0; i < capacity + 1; i++) term.mockInput.pressArrow("down");
+      await term.flush();
+      expect(rows()[last]).toContain("▸");
+      term.mockInput.pressArrow("up");
+      await term.flush();
+      expect(rows()[last - 1]).toContain("▸");
+      term.mockInput.pressArrow("down");
+      term.mockInput.pressEnter();
+      await term.flush();
+      expect(term.captureCharFrame()).toContain(db.list("all", undefined, capacity)[capacity - 1]!.id);
+
+      if (width === 190) {
+        term.mockInput.pressEscape();
+        term.resize(120, 40);
+        await term.flush();
+        const resized = rows(), recent = resized.findIndex(row => row.includes("最近请求"));
+        expect(resized[recent + 1]).toContain("最新 5 / 5");
+        expect(resized[recent + 7]).toContain("▸");
+        term.mockInput.pressEnter();
+        await term.flush();
+        expect(term.captureCharFrame()).toContain(db.list("all", undefined, 5)[4]!.id);
+      }
+    } finally { await close(); }
+  });
+}
+
+for (const [width, height] of [[175, 55], [120, 40], [115, 55]]) {
+  test(`${width}×${height}: cards share a right edge and IDLE keeps resident KV visible`, async () => {
+    const { state, term, rows, close } = await open(width, height);
+    try {
+      const lines = rows(), top = lines.findIndex(row => row.includes("GPU 状态"));
+      const cards = lines.slice(top, top + 17);
+      expect(cards[0]).toMatch(/GPU 状态.+┐ ┌.+推理实时引擎.+┐ ┌.+主机与服务/);
+      expect(cards[11]).toContain("本次会话统计");
+      expect(cells(cards[12]!)[1]).toMatch(/^ 请求 \d+ {2}Done \d+ {2}Err \d+ {2}Stop \d+ {2}Trunc \d+ {2,}$/);
+      expect(cards[16]!.split("┘ └")).toHaveLength(3);
+      expect(cards.join("\n")).not.toMatch(/…|\[object Object\]/);
+      expect(cards.join("\n")).not.toContain("运行模式");
+
+      const gpu = cards.map(cells).map(row => row[0]!);
+      const host = cards.map(cells).map(row => row[2] ?? "");
+      expect(rightEdge(gpu[4]!)).toBe(rightEdge(gpu[5]!)); // VRAM bar and its remaining value
+      const hostValueEnd = (line: string) => rightEdge(line.replace(/│$/, ""));
+      expect(hostValueEnd(host[1]!)).toBe(hostValueEnd(host[4]!));
+      expect(host[4]).toMatch(/CPU 能耗 +0\.19 Wh │$/);
+      expect(host[5]).toMatch(/合计能耗 +1\.42 Wh │$/);
+      expect(host[14]).toContain("模拟数据源");
+      expect(host[15]).toMatch(/未托管 · (本地)?模拟/);
+      const engine = cards.slice(6, 9).map(row => cells(row)[1]!);
+      const session = cards.slice(13, 16).map(row => cells(row)[1]!);
+      const positions = [...engine, ...session].map(line => line.split(" │ ").map(rightEdge));
+      expect(positions.every(([a, b]) => a === positions[0]![0] && b === positions[0]![1])).toBe(true);
+      expect(engine.join("\n")).toMatch(/Prefill.+│ 槽位[\s\S]+Decode.+│ 排队[\s\S]+MTP.+│ 上下文/);
+      expect(session[0]).toMatch(/缓存命中.+│ MTP 均值/);
+      expect(session[1]).toMatch(/P50\/95 +\d+\.\d{2}\/\d+\.\d{2}s │ .+ +\d+\.\d\/\d+\.\d t\/s/);
+      expect(session[2]).toMatch(/累计 .+\d+\.\d+k\/\d+\.\d+k │ 运行.+6m · .+ t\/s/);
+      const colored = term.captureSpans().lines;
+      expect(colored[top + 5]!.spans.find(span => span.text.includes("显存剩余"))?.fg.equals(parseColor(palette.muted))).toBe(true);
+      expect(colored[top + 4]!.spans.find(span => span.text.includes("0.19 Wh"))?.fg.equals(parseColor(palette.text))).toBe(true);
+      expect(colored[top + 6]!.spans.some(span => span.text.trim() === "│" && span.fg.equals(parseColor(palette.rule)))).toBe(true);
+
+      state.engine.phase = "Idle";
+      state.host.wh = undefined;
+      term.mockInput.pressArrow("right");
+      await term.flush();
+      const idle = rows(), idleSpans = term.captureSpans().lines;
+      expect(idle[top + 1]).toContain("IDLE");
+      expect(idle[top + 5]).toMatch(/合计能耗 +— │$/);
+      for (let i = top + 2; i <= top + 4; i++) {
+        const active = cells(lines[i]!)[1]!.match(/[━┄]+/)![0];
+        const inactive = cells(idle[i]!)[1]!;
+        expect(inactive).toMatch(/┄+\s+— \/ — tok\s*$/);
+        expect(inactive).toContain("┄".repeat(active.length));
+        expect(idleSpans[i]!.spans.find(span => span.text.includes("— / — tok"))?.fg.equals(parseColor(palette.muted))).toBe(true);
+      }
+      expect(cells(idle[top + 5]!)[1]).toMatch(/KV 驻留 ━.+\d+ \/ 131072 tok\s*$/);
+      state.engine.online = false;
+      term.mockInput.pressArrow("left");
+      await term.flush();
+      expect(cells(rows()[top + 5]!)[1]).toMatch(/KV 驻留 ┄+\s+— \/ — tok\s*$/);
+    } finally { await close(); }
+  });
+}
+
+test("session counters narrow their gaps before abbreviating labels", async () => {
+  const { db, term, rows, close } = await open(115, 55);
+  try {
+    const stats = db.sessionStats();
+    db.sessionStats = () => stats;
+    const summary = () => {
+      const lines = rows(), start = lines.findIndex(line => line.includes("本次会话统计"));
+      return cells(lines[start + 1]!)[1]!.trim();
+    };
+    Object.assign(stats, { count: 15_000, done: 11_000, error: 2_000, stopped: 2, trunc: 0 });
+    term.mockInput.pressArrow("right");
+    await term.flush();
+    expect(summary()).toBe("请求 15.0k Done 11.0k Err 2.0k Stop 2 Trunc 0");
+
+    Object.assign(stats, { count: 50_000, done: 20_000, error: 10_000, stopped: 10_000, trunc: 10_000 });
+    term.mockInput.pressArrow("right");
+    await term.flush();
+    expect(summary()).toBe("请求 50.0k D 20.0k E 10.0k S 10.0k T 10.0k");
+  } finally { await close(); }
+});
+
+test("wide matrix has three rows of three 8-line plots, one legend line and five canvas lines per plot", async () => {
+  const { rows, close } = await open(175, 55);
+  try {
+    const lines = rows(), start = lines.findIndex(line => line.startsWith("┌─ KV 驻留"));
+    const recent = lines.findIndex(line => line.includes("最近请求"));
+    expect(recent - start - 1).toBe(24);
+    for (const [index, titles] of plotTitles.entries()) {
+      const row = start + index * 8, headers = lines[row]!.split("┐ ┌");
+      expect(headers).toHaveLength(3);
+      titles.forEach((title, i) => expect(headers[i]).toContain(title));
+      expect(lines[row + 1]!.match(/●/g)).toHaveLength(3);
+      for (let i = row + 2; i <= row + 6; i++) expect(lines[i]).not.toMatch(/[●○]/);
+      expect(lines.slice(row + 2, row + 7).join("\n")).toMatch(/[\u2801-\u28ff]/);
+      expect(lines[row + 7]!.split("┘ └")).toHaveLength(3);
+    }
+    expect(cells(lines[start + 2]!)[2]!.match(/100%/g)).toHaveLength(1);
+    expect(cells(lines[start + 10]!)[2]).toMatch(/95.+100%/);
+    expect(cells(lines[start + 18]!)[2]).toMatch(/62.+ 8\s+│$/);
+  } finally { await close(); }
+});
+
+test("a short wide terminal can scroll to all nine charts while keeping requests in place", async () => {
+  const { term, rows, close } = await open(120, 40);
+  try {
+    const initial = rows(), recent = initial.findIndex(line => line.includes("最近请求"));
+    expect(initial.join("\n")).not.toContain("RAM / Swap");
+    term.mockInput.pressKey("\x1b[6~");
+    await term.flush();
+    const moved = rows();
+    expect(moved.slice(0, recent).join("\n")).toContain("RAM / Swap");
+    expect(moved.slice(recent)).toEqual(initial.slice(recent));
+  } finally { await close(); }
+});

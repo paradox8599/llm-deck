@@ -1,0 +1,85 @@
+import type { BoxRenderable } from "@opentui/core";
+import { stageTime } from "../../store/db";
+import type { RequestRow } from "../../types";
+import { clock, col, fmt, rate, text, type Screen } from "../layout";
+import { palette as p } from "../theme";
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)}s`;
+
+function stage(r: RequestRow, name: "prefill" | "decode") {
+  const ms = stageTime(r, name);
+  const measured = name === "prefill" ? r.prefillMs : r.decodeMs;
+  const time = ms == null ? "—" : `${measured == null ? "≈" : ""}${seconds(ms)}`;
+  return `${time} / ${fmt(r[name], 1)}`;
+}
+
+/** One column of a text table: header title, responsive thresholds and cell. */
+export interface Column<T> {
+  title: string;
+  /** Minimum rendered width in terminal cells. */
+  min: number;
+  /** Terminal width at or above which the column is shown. */
+  from: number;
+  /** Share of any width left after the minimums are satisfied. */
+  weight: number;
+  cell: (row: T) => string;
+}
+
+/** Final widths that exactly fill `width`, honouring each column's minimum. */
+export function sizeColumns(width: number, columns: { min: number; weight: number }[]): number[] {
+  const base = columns.reduce((n, c) => n + c.min, columns.length - 1);
+  const extra = Math.max(0, width - base);
+  const weights = columns.reduce((n, c) => n + c.weight, 0) || 1;
+  let consumed = 0;
+  return columns.map((c) => {
+    const start = Math.floor((extra * consumed) / weights);
+    consumed += c.weight;
+    return c.min + Math.floor((extra * consumed) / weights) - start;
+  });
+}
+
+const columns: Column<RequestRow>[] = [
+  { title: "时间", min: 8, from: 0, weight: 1, cell: (r) => clock(r.ended) },
+  { title: "状态", min: 7, from: 0, weight: 1, cell: (r) => r.status },
+  { title: "模型", min: 8, from: 0, weight: 4, cell: (r) => r.model },
+  { title: "输入 (缓存%)", min: 12, from: 70, weight: 2, cell: (r) =>
+    `${fmt(r.input)} (${rate(r.input != null && r.input > 0 && r.cached != null ? r.cached / r.input : undefined)})` },
+  { title: "输出", min: 6, from: 54, weight: 1, cell: (r) => fmt(r.output) },
+  { title: "Prefill · s / tok/s", min: 19, from: 115, weight: 2, cell: (r) => stage(r, "prefill") },
+  { title: "Decode · s / tok/s", min: 18, from: 94, weight: 2, cell: (r) => stage(r, "decode") },
+  { title: "MTP", min: 4, from: 115, weight: 1, cell: (r) => rate(r.mtp) },
+  { title: "总耗时", min: 7, from: 46, weight: 0, cell: (r) => r.durationMs == null ? "—" : seconds(r.durationMs) },
+];
+
+/**
+ * Full-width request table shared by the overview "最近请求" panel and the
+ * request-history view. Renders a column header followed by `count` fixed
+ * rows; the selected row is highlighted across the panel width and rows with
+ * no record are left blank (no placeholder dash).
+ */
+export function requestTable(s: Screen, parent: BoxRenderable, count: number) {
+  const header = text(s, parent, 1, p.muted);
+  const lines = Array.from({ length: count }, () => text(s, parent));
+  const width = s.width - 6; // borders, padding, selection marker
+  const visible = columns.filter((c) => s.width >= c.from && (s.width >= 32 || c.title !== "模型"));
+  const sizes = sizeColumns(width, visible);
+  function line(row?: RequestRow) {
+    return visible.map((c, i) => col(row ? c.cell(row) : c.title, sizes[i]!)).join(" ");
+  }
+  header.content = `  ${line()}`;
+  return {
+    /** `visible` caps how many of the reserved rows are shown, so a caller
+     * whose table height shrinks (e.g. a taller stats card above it) collapses
+     * the extra rows instead of overflowing the panel's bottom border. */
+    update(rows: RequestRow[], selected: number, visible: number = count) {
+      lines.forEach((el, i) => {
+        if (i >= visible) { el.height = 0; el.content = ""; return; }
+        el.height = 1;
+        const r = rows[i], active = !!r && i === selected;
+        el.bg = active ? p.active : p.panel;
+        el.fg = r?.status === "Error" ? p.error : active ? p.amber : p.text;
+        el.content = r ? `${active ? "▸ " : "  "}${line(r)}` : "";
+      });
+    },
+  };
+}
