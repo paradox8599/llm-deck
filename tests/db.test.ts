@@ -115,18 +115,17 @@ describe("RequestStore", () => {
     expect(m1.trunc).toBe(1);
     // Only rows carrying both input and cached count: 100+200+150=450, 40+100+60=200.
     expect(m1.cacheRate).toBeCloseTo(200 / 450, 10);
-    expect(m1.prefillP50).toBeCloseTo(25, 10);
-    expect(m1.prefillP95).toBeCloseTo(38.5, 10);
-    expect(m1.decodeMean).toBeCloseTo(250, 10);
-    expect(m1.decodeP50).toBeCloseTo(250, 10);
+    expect(m1.prefillP50).toBe(30);
+    expect(m1.prefillP95).toBeCloseTo(39);
+    expect(m1.decodeMean).toBeNull(); // no output token counts
+    expect(m1.decodeP50).toBeNull();
     expect(m1.mtpMean).toBeCloseTo(0.625, 10);
     // Cumulative tokens: only rows carrying the value count; output is absent.
     expect(m1.input).toBe(500);
     expect(m1.output).toBeNull();
-    // Prefill wall time estimated from token/throughput for r1, r2, r4:
-    // 6000, 5000 and 2250 ms; r3 has no cached tokens so it is not sampled.
-    expect(m1.prefillMsP50).toBeCloseTo(5000, 10);
-    expect(m1.prefillMsP95).toBeCloseTo(5900, 10);
+    // r1 and r4: 6000 and 2250 ms. Exclude the failure and the missing cache count.
+    expect(m1.prefillMsP50).toBeCloseTo(4125);
+    expect(m1.prefillMsP95).toBeCloseTo(5812.5);
 
     const m2 = stats[1]!;
     expect(m2.count).toBe(1);
@@ -337,7 +336,7 @@ describe("RequestStore", () => {
 
     // Decode is tokens/second, never the 2000 ms duration: r1's explicit 100
     // wins over its derived 25, and r5's 200 comes from output/decodeMs.
-    expect(stats.decodeMean).toBeCloseTo((100 + 200 + 300 + 200) / 4, 10);
+    expect(stats.decodeMean).toBeCloseTo((100 + 200 + 200) / 3, 10);
     expect(stats.decodeP50).toBeCloseTo(200, 10);
 
     expect(stats.mtpMean).toBeCloseTo(0.375, 10);
@@ -361,6 +360,18 @@ describe("RequestStore", () => {
     expect(stats.output).toBeNull();
 
     expect(store.sessionStats()).toEqual(stats);
+  });
+
+  test("legacy zero/error rates do not affect either set of statistics", () => {
+    const { store } = newStore();
+    store.connection().run(`INSERT INTO requests (id, model, ended, status, input, output, prefill, decode, decodeMs) VALUES
+      ('done','m',1,'Done',10,10,123,42,100),
+      ('failed','m',2,'Error',0,0,0,0,100),
+      ('partial','m',3,'Error',10,10,123,96,100),
+      ('empty','m',4,'Done',0,0,123,96,100)`);
+    expect(store.sessionStats()).toMatchObject({ count: 4, error: 2, decodeMean: 42, decodeP50: 42 });
+    expect(store.stats("all")[0]).toMatchObject({ prefillP50: 123, prefillP95: 123, decodeMean: 42, decodeP50: 42 });
+    expect(store.list("all")[0]?.decode).toBeUndefined();
   });
 
   test("sessionStats cache is shared, isolated and invalidated like stats", () => {

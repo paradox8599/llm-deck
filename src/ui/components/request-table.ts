@@ -7,6 +7,7 @@ import { palette as p } from "../theme";
 const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)}s`;
 
 function stage(r: RequestRow, name: "prefill" | "decode") {
+  if (r.status === "Error" || (r.http ?? 0) >= 400) return "— / —";
   const ms = stageTime(r, name);
   const measured = name === "prefill" ? r.prefillMs : r.decodeMs;
   const time = ms == null ? "—" : `${measured == null ? "≈" : ""}${seconds(ms)}`;

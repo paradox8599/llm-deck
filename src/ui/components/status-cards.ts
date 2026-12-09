@@ -77,15 +77,25 @@ function engineLines({ engine: e, service }: Snapshot, w: number): Line[] {
   const phase = reported === "STARTING" || (!reported && service === "启动中") ? "LOADING"
     : reported ?? (e.online ? (e.model ? "阶段未知" : "IDLE") : "离线");
   const idle = phase === "IDLE" || !e.online;
-  const color = phase === "DECODE" ? p.cyan : phase === "离线" ? p.error : idle ? p.muted : p.amber;
+  const color = phase === "DECODE" || phase === "ANSWERING" ? p.cyan
+    : phase === "离线" ? p.error : phase === "IDLE" ? p.muted : p.amber;
   const compact = w < 59;
   const elapsed = `${compact ? "" : "已运行 "}${seconds(idle ? undefined : v.elapsedMs)}`;
-  const badge = ` ${padDisplayEnd(phase, Math.min(10, Bun.stringWidth(phase))).trimEnd()} `;
   const api = `API ${e.online ? "●" : "○"}`;
   const engineApi = e.backend == null ? api : `${e.backend} · ${api}`;
-  const backend = Bun.stringWidth(`${engineApi} ${badge} ${elapsed}`) <= w - 9 ? engineApi : api;
-  const modelWidth = w - Bun.stringWidth(`${backend} ${badge} ${elapsed}`) - 1;
-  const headline = t`${bold(padDisplayEnd(e.model ?? "暂无活跃模型", modelWidth))} ${muted(backend)} ${bold(bg(color)(fg(p.bg)(badge)))} ${elapsed}`;
+  const phaseWidth = Bun.stringWidth(phase);
+  const model = e.model ?? "暂无活跃模型";
+  // Drop optional metadata before clipping the phase. Budget the separators
+  // with their fields so that a missing field doesn't leave an extra gap.
+  const modelReserve = Math.min(8, Bun.stringWidth(model));
+  const [meta, time] = [
+    [` ${engineApi} `, ` ${elapsed}`], [` ${api} `, ` ${elapsed}`], [` ${api} `, ""],
+  ].find(([meta, time]) => modelReserve + Bun.stringWidth(meta + time) + phaseWidth + 2 <= w) ?? ["", ""];
+  const room = Math.max(0, w - Bun.stringWidth(meta + time));
+  const modelWidth = Math.max(Math.min(modelReserve, Math.floor(room / 2)), room - phaseWidth - 2);
+  const badgeWidth = room - modelWidth;
+  const badge = badgeWidth > 2 ? ` ${padDisplayEnd(phase, badgeWidth - 2)} ` : padDisplayEnd(phase, badgeWidth);
+  const headline = t`${bold(padDisplayEnd(model, modelWidth))}${muted(meta)}${bold(bg(color)(fg(p.bg)(badge)))}${time}`;
   const bar = (key: string, done?: number, total?: number, color = cyan, active = !idle) =>
     meter(w, 7, compact ? 18 : 21, key, active ? `${fmt(done)} / ${fmt(total)} tok` : "— / — tok",
       active ? fraction(done, total) : undefined, color);
@@ -94,7 +104,9 @@ function engineLines({ engine: e, service }: Snapshot, w: number): Line[] {
   return [
     headline, bar("Input", v.prefilled, v.input, amber), bar("Cached", v.cached, v.input),
     bar("Output", v.output, v.outputLimit, amber),
-    bar("KV 驻留", v.kvUsed, v.kvTotal, cyan, e.online && v.kvUsed != null && v.kvTotal != null),
+    v.kvUsed == null && v.kvResident != null && v.kvResident > 0
+      ? keyValue(w, "KV 驻留", `${fmt(v.kvResident)} 位置/层`)
+      : bar("KV 驻留", v.kvUsed, v.kvTotal, cyan, e.online && v.kvUsed != null && v.kvTotal != null),
     row("Prefill", `${fmt(e.prefill, 1)} t/s`, "槽位", `${fmt(v.slots)} / ${fmt(v.slotsTotal)}`),
     row("Decode", `${fmt(e.decode, 1)} t/s`, "排队", fmt(v.queued)),
     row("MTP", compact || idle ? mtp : `${mtp} · ${fmt(v.accepted)}/${fmt(v.drafted)}`, "上下文", `${fmt(v.context)} tok`),

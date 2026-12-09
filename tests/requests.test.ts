@@ -73,6 +73,7 @@ test("Tab2 shows the shared full-width request table and model statistics", asyn
 
     // Filled rows carry a clock; the remaining rows are blank, never "—".
     const dataRows = rows.slice(header + 1, header + 31);
+    expect(dataRows.find(row => row.includes("Error"))).toMatch(/— \/ —\s+— \/ —/);
     expect(dataRows.filter((row) => /\d\d:\d\d:\d\d/.test(row))).toHaveLength(8);
     for (const row of dataRows.slice(8)) {
       expect(row).not.toContain("—");

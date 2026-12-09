@@ -238,6 +238,44 @@ function lastRecords(result: Collected): EngineRecord[] {
 }
 
 describe("LlamaCollector", () => {
+  it("ingests v279 activity and Strata 0.1.75 history across proxy restarts", async () => {
+    let time = 1_796_795_087;
+    let state = "starting";
+    let probes = 0;
+    const worker = serve(() => { probes++; return json({
+      engine: { model: "file", context: 786432, kv: "int8", kv_resident: 32768 },
+      live: { state: "reading", phase: "reading the prompt", max_tokens: 32, prompt_read: 30 },
+      requests: [{ time: time - 10, duration_s: 10, prompt_tokens: 31, output_tokens: 32, finish: "length" }],
+    }); });
+    const base = serve(request => {
+      const url = new URL(request.url);
+      if (url.pathname === "/running") return json({ running: [{ model: "alias", state, proxy: worker }] });
+      if (url.pathname !== "/api/metrics/activity") return json({ data: [] });
+      if (url.searchParams.get("sort") === "timestamp") return json({ error: "invalid sort column" }, 400);
+      return json({ data: [{ id: 1, model: "alias", timestamp: new Date(time * 1000).toISOString(),
+        tokens: { cache_tokens: 0, draft_tokens: 24, draft_acc_tokens: 18, input_tokens: 31, output_tokens: 32 },
+      }], total_pages: 1 });
+    });
+    const store = new RequestStore(":memory:", 0);
+    const reconciler = new Reconciler(store);
+    const engines: Engine[] = [];
+    const collector = new LlamaCollector(base, [], e => engines.push(e), (h, e) => reconciler.ingest(h, e), () => {});
+    try {
+      await collector.finalPoll();
+      expect(probes).toBe(0);
+      state = "ready";
+      await collector.finalPoll();
+      time += 60; // v279's default in-memory activity store starts again at ID 1.
+      await collector.finalPoll();
+      await collector.finalPoll();
+      const rows = store.list("all");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(row).toMatchObject({ model: "alias", status: "Trunc", input: 31,
+        output: 32, cached: 0, mtp: 0.75, engineId: `strata@${new URL(worker).host}` });
+      expect(engines.at(-1)?.task).toMatchObject({ kvResident: 32768, prefilled: 30, outputLimit: 32 });
+      expect(engines.at(-1)?.task?.kvUsed).toBeUndefined();
+    } finally { await collector.stop(); store.close(); }
+  });
   it("maps HTTP activity separately from Strata/Flyx engine records", async () => {
     const activity = llamaActivity();
     const llama = serve((request) => {
@@ -320,12 +358,14 @@ describe("LlamaCollector", () => {
     expect(a1?.engineId).toBeUndefined();
     expect(a1?.mtp).toBeCloseTo(5 / 7);
     expect(byId.get(id("a2"))?.status).toBe("Error");
+    expect(byId.get(id("a2"))?.decode).toBeUndefined();
+    expect(byId.get(id("a2"))?.prefill).toBeUndefined();
     expect(byId.get(id("a3"))?.status).toBe("Trunc");
 
     // Engine side: only completed Strata/Flyx requests, namespaced by source.
     const records = lastRecords(result);
     expect(records).toHaveLength(6);
-    const s1 = records.find((record) => record.ended === 1_763_500_010_000);
+    const s1 = records.find((record) => record.ended === 1_763_500_011_200);
     expect(s1).toBeDefined();
     expect(s1?.engineId.startsWith("strata@")).toBe(true);
     expect(s1?.model).toBe("strata-qwen");
@@ -339,9 +379,9 @@ describe("LlamaCollector", () => {
     expect(s1?.decodeMs).toBe(510);
     expect(s1?.decode).toBe(156.9);
     expect(s1?.mtp).toBeCloseTo(56 / 69);
-    expect(records.find((record) => record.ended === 1_763_500_015_000)?.status).toBe("Trunc");
-    expect(records.find((record) => record.ended === 1_763_500_020_000)?.status).toBe("Stopped");
-    expect(records.find((record) => record.ended === 1_763_500_030_000)?.status).toBe("Done");
+    expect(records.find((record) => record.ended === 1_763_500_015_022)?.status).toBe("Trunc");
+    expect(records.find((record) => record.ended === 1_763_500_020_100)?.status).toBe("Stopped");
+    expect(records.find((record) => record.ended === 1_763_500_030_250)?.status).toBe("Done");
 
     const f1 = records.find((record) => record.ended === 1_763_499_990_500);
     expect(f1).toBeDefined();
@@ -665,6 +705,36 @@ describe("LlamaCollector", () => {
     expect(engine?.task?.kvTotal).toBe(8_192);
     expect(engine?.task?.input).toBeUndefined();
     expect(engine?.task?.output).toBeUndefined();
+  });
+
+  it("reads Strata solo and batch slots without mistaking completed draft counts for live MTP", async () => {
+    let state = "idle", slotsAvailable = true, batch = false;
+    const worker = serve(request => {
+      switch (new URL(request.url).pathname) {
+        case "/metrics": return json({
+          engine: { model: "qwen", kv_resident: 32768 },
+          live: { state, phase: state === "generating" ? "thinking" : null,
+            ...(batch && { parallel: 3, slots: [{ state: "idle" }, { state: "reading" }, { state: "decoding" }] }) },
+          totals: { drafts_accepted: 5, drafts_offered: 6 },
+        });
+        case "/slots": return slotsAvailable ? json([{ id: 0, n_ctx: 786432,
+          n_prompt_tokens: 120, is_processing: state !== "idle" }]) : json({}, 404);
+        case "/props": return json({ total_slots: 1 });
+        default: return json({}, 404);
+      }
+    });
+    const base = serve(() => json({ data: [] }));
+    const latest = async () => (await collectAll(base, [`strata@${worker}`])).engines.at(-1)!;
+    expect((await latest()).task).toMatchObject({ slots: 0, slotsTotal: 1 });
+    state = "generating";
+    const active = await latest();
+    expect(active.task).toMatchObject({ slots: 1, slotsTotal: 1, kvResident: 32768 });
+    expect(active.task?.kvUsed).toBeUndefined();
+    expect(active.mtp).toBeUndefined();
+    slotsAvailable = false;
+    expect((await latest()).task).toMatchObject({ slots: 1, slotsTotal: 1 });
+    batch = true;
+    expect((await latest()).task).toMatchObject({ slots: 2, slotsTotal: 3 });
   });
 
   it("exposes the live Strata task and backend without fabricating missing fields", async () => {

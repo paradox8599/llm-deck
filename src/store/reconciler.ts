@@ -1,6 +1,7 @@
 import type { Database, Statement } from "bun:sqlite";
 import type { EngineRecord, RequestRow, Status } from "../types";
 import type { RequestStore } from "./db";
+import { withRequestRates } from "../request-rates";
 
 /** Default maximum |request.ended - engine.ended| for a candidate match. */
 export const MATCH_WINDOW_MS = 5000;
@@ -116,8 +117,10 @@ export class Reconciler {
          input      = COALESCE(input, ?),
          output     = COALESCE(output, ?),
          cached     = COALESCE(cached, ?),
-         prefill    = COALESCE(prefill, ?),
-         decode     = COALESCE(decode, ?),
+         prefill    = CASE WHEN status != 'Error' AND COALESCE(http, 0) < 400 AND ?
+                           THEN COALESCE(CASE WHEN prefill > 0 THEN prefill END, ?) END,
+         decode     = CASE WHEN status != 'Error' AND COALESCE(http, 0) < 400 AND ?
+                           THEN COALESCE(CASE WHEN decode > 0 THEN decode END, ?) END,
          prefillMs  = COALESCE(prefillMs, ?),
          decodeMs   = COALESCE(decodeMs, ?),
          mtp        = COALESCE(mtp, ?),
@@ -141,11 +144,18 @@ export class Reconciler {
     if (!http.length && !engine.length) return;
     this.db.run("BEGIN IMMEDIATE");
     try {
-      for (const row of http) this.store.put(row);
+      for (const row of http) {
+        // A fresh llama-swap activity DB reuses numeric IDs. Keep the original
+        // key for legacy rows and qualify collisions by their completion time.
+        const previous = /^https?:\/\/[^/]+:\d+$/.test(row.id)
+          ? this.db.query<{ ended: number }, [string]>("SELECT ended FROM requests WHERE id = ?").get(row.id) : null;
+        this.store.put(previous && previous.ended !== row.ended ? { ...row, id: `${row.id}:${row.ended}` } : row);
+      }
 
       let backfilled = false;
       let needsMatch = http.length > 0;
-      for (const record of engine) {
+      for (const raw of engine) {
+        const record = withRequestRates(raw);
         const identity = engineIdentity(record);
         const result = this.upsertEngine.run(
           identity,
@@ -234,8 +244,9 @@ export class Reconciler {
 
   private applyEngine(engine: EngineDbRow, requestId: string) {
     const status = promotableStatus(engine.status);
+    const valid = status !== "Error" && (engine.http ?? 0) < 400 ? 1 : 0;
     this.claimRequest.run(status, status, engine.durationMs, engine.input, engine.output, engine.cached,
-      engine.prefill, engine.decode, engine.prefillMs, engine.decodeMs, engine.mtp, engine.http, engine.path, engine.engineId, requestId);
+      valid, engine.prefill, valid, engine.decode, engine.prefillMs, engine.decodeMs, engine.mtp, engine.http, engine.path, engine.engineId, requestId);
   }
 }
 

@@ -89,7 +89,8 @@ async function main() {
       stopGpu = startGpu(g => { state.gpu = g; }, rows => { state.processes = rows; }, log);
       stopHost = startHost(h => { state.host = h; }, log);
       if (attach) collector.start();
-      else supervisor = new Supervisor(config, log, message => exit(new Error(message)));
+      else supervisor = new Supervisor(config, log, message => exit(new Error(message)),
+        status => { state.tunnel = status; });
     }
     function record() {
       series.add(pointFromSnapshot(state, Date.now()));
@@ -110,8 +111,6 @@ async function main() {
       startup = supervisor.start(tunnelEnabled, controller.signal).then(() => {
         if (!controller.signal.aborted) {
           state.service = "服务就绪";
-          // The tunnel child started; it has not been proven connected.
-          if (tunnelEnabled) state.tunnel = "进程已启动";
           collector!.start();
         }
       }).catch(exit);

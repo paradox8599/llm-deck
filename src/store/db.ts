@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Period, RequestRow, Status } from "../types";
+import { withRequestRates } from "../request-rates";
 
 /**
  * Aggregated per-model statistics over a period.
@@ -231,6 +232,7 @@ export class RequestStore {
 
   /** Insert a request, deduplicating on `id`. */
   put(row: RequestRow): void {
+    row = withRequestRates(row);
     const result = this.insertRequest.run(
       row.id,
       row.model,
@@ -271,6 +273,10 @@ export class RequestStore {
    */
   list(period: Period, model?: string, limit?: number, offset?: number): RequestRow[] {
     return this.queryRows(period, model, Date.now(), limit, offset);
+  }
+
+  count(): number {
+    return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM requests").get()!.n;
   }
 
   private queryRows(
@@ -516,7 +522,7 @@ function toRequestRow(row: RequestDbRow): RequestRow {
   if (row.http !== null) out.http = row.http;
   if (row.path !== null) out.path = row.path;
   if (row.engineId !== null) out.engineId = row.engineId;
-  return out;
+  return withRequestRates(out);
 }
 
 /**
@@ -637,12 +643,13 @@ function accumulate(rows: RequestRow[]): RowTotals {
       cacheSamples++;
     }
 
+    if (row.mtp !== undefined) mtps.push(row.mtp);
+    if (row.status === "Error" || (row.http ?? 0) >= 400) continue;
     if (row.prefill !== undefined) prefillRates.push(row.prefill);
     const rate = decodeRate(row);
-    if (rate !== undefined) decodeRates.push(rate);
+    if (rate !== undefined && rate > 0) decodeRates.push(rate);
     const prefillTime = stageTime(row, "prefill");
-    if (prefillTime !== undefined) prefillTimes.push(prefillTime);
-    if (row.mtp !== undefined) mtps.push(row.mtp);
+    if ((row.input ?? 0) > 0 && prefillTime !== undefined && prefillTime > 0) prefillTimes.push(prefillTime);
   }
 
   return {

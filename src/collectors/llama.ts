@@ -1,4 +1,5 @@
 import type { Engine, EngineRecord, RequestRow, Status } from "../types";
+import { withRequestRates } from "../request-rates";
 
 /**
  * Serial collector for a local llama-swap instance and its optional upstream engines.
@@ -670,12 +671,13 @@ function mapLlamaActivity(value: unknown, namespace: string, index: number): Req
   const draft = firstNumber(tokens.draft, tokens.draft_tokens, metadata.drafts_offered);
   const accepted = firstNumber(
     tokens.accepted,
+    tokens.draft_acc_tokens,
     tokens.accepted_drafts,
     metadata.accepted,
     metadata.accepted_drafts,
   );
   const mtp = fraction(accepted, draft) ?? asFraction(firstNumber(raw.mtp, tokens.mtp, metadata.mtp));
-  return {
+  return withRequestRates({
     id,
     model,
     ended,
@@ -685,9 +687,9 @@ function mapLlamaActivity(value: unknown, namespace: string, index: number): Req
       firstString(raw.error_msg, raw.error, metadata.error),
     ),
     durationMs: firstNumber(raw.duration_ms, raw.durationMs, secondsToMs(raw.duration_s)),
-    input: firstNumber(tokens.input, tokens.prompt_tokens, raw.input_tokens),
-    output: firstNumber(tokens.output, tokens.completion_tokens, raw.output_tokens),
-    cached: firstNumber(tokens.cache, tokens.cached, tokens.cached_tokens),
+    input: firstNumber(tokens.input, tokens.input_tokens, tokens.prompt_tokens, raw.input_tokens),
+    output: firstNumber(tokens.output, tokens.output_tokens, tokens.completion_tokens, raw.output_tokens),
+    cached: firstNumber(tokens.cache, tokens.cache_tokens, tokens.cached, tokens.cached_tokens),
     prefill: firstNumber(tokens.prompt_per_second, tokens.prefill_tok_s, raw.prefill_tok_s),
     decode: firstNumber(tokens.tokens_per_second, tokens.decode_tok_s, raw.decode_tok_s),
     prefillMs: firstNumber(
@@ -702,13 +704,16 @@ function mapLlamaActivity(value: unknown, namespace: string, index: number): Req
     mtp,
     http: httpStatus,
     path,
-  };
+  });
 }
 
 function mapStrataRow(value: unknown, model: string, engineId: string): RequestRow | undefined {
   if (!isObject(value)) return undefined;
   const raw = value;
-  const ended = firstTime(raw.finished_at, raw.ended, raw.time, raw.timestamp);
+  // Strata records `time` when inference starts, not when it completes.
+  const started = toEpochMs(raw.time);
+  const ended = firstTime(raw.finished_at, raw.ended) ??
+    (started === undefined ? toEpochMs(raw.timestamp) : started + (secondsToMs(raw.duration_s) ?? 0));
   if (ended === undefined) return undefined;
   const id = asId(raw.id) ?? asId(raw.request_id);
   const prompt = firstNumber(raw.prompt_tokens, raw.input_tokens);
@@ -830,9 +835,10 @@ function buildTask(root: JsonObject, live: JsonObject): Engine["task"] | undefin
       live.output_limit,
       live.max_output_tokens,
       live.max_new_tokens,
+      live.max_tokens,
       engine.max_output_tokens,
     ),
-    prefilled: firstNumber(live.prefilled, live.prefilled_tokens, live.prefill_tokens),
+    prefilled: firstNumber(live.prefilled, live.prefilled_tokens, live.prefill_tokens, live.prompt_read),
     elapsedMs,
     accepted: firstNumber(live.accepted, live.accepted_drafts, live.drafts_accepted),
     drafted: firstNumber(live.drafted, live.drafts_offered, live.draft_tokens),
@@ -849,6 +855,7 @@ function buildTask(root: JsonObject, live: JsonObject): Engine["task"] | undefin
     context: contextTokens(root),
     kvUsed: firstNumber(kv.used_tokens, kv.usedTokens),
     kvTotal: firstNumber(kv.total_tokens, kv.totalTokens),
+    kvResident: asNumber(engine.kv_resident),
   };
   return Object.values(task).some((value) => value !== undefined) ? task : undefined;
 }
@@ -889,12 +896,19 @@ function normalizeStrata(value: unknown, engineId: string): WorkerSnapshot | und
     .map((row) => mapStrataRow(row, model, engineId))
     .filter((row): row is RequestRow => row !== undefined);
   const task = buildTask(root, live);
+  // Batch mode publishes per-slot state in this same metrics snapshot.
+  if (task && Array.isArray(live.slots) && live.slots.length && live.slots.every(s => typeof asObject(s).state === "string")) {
+    task.slots = live.slots.filter(s => asObject(s).state !== "idle").length;
+    task.slotsTotal = firstNumber(live.parallel) ?? live.slots.length;
+  }
   const mtp = fraction(task?.accepted, task?.drafted) ?? asFraction(firstNumber(live.acceptance, live.mtp));
   const prefill =
     firstNumber(live.prefill_tok_s_mean, live.prefill_tok_s, rates.prefill_tok_s);
   const decode = firstNumber(live.tok_s, live.decode_tok_s, rates.answer_tok_s, rates.decode_tok_s);
   const state = firstString(live.state);
   const cache = cacheLines(root, "Strata");
+  if (task?.kvResident !== undefined && task.kvResident > 0)
+    cache.push(`Strata · KV resident ${formatNumber(task.kvResident)} positions/layer in VRAM`);
   const reused = firstNumber(totals.reused, live.reused);
   const prompt = firstNumber(totals.prompt_tokens, live.prompt_tokens);
   const reuse = fraction(reused, prompt);
@@ -964,7 +978,7 @@ function normalizeFlyx(value: unknown, engineId: string): WorkerSnapshot | undef
 }
 
 function toEngineRecord(row: RequestRow): EngineRecord {
-  return {
+  return withRequestRates({
     engineId: row.engineId ?? row.model,
     model: row.model,
     ended: row.ended,
@@ -980,7 +994,7 @@ function toEngineRecord(row: RequestRow): EngineRecord {
     mtp: row.mtp,
     http: row.http,
     path: row.path,
-  };
+  });
 }
 
 export class LlamaCollector {
@@ -1203,7 +1217,6 @@ export class LlamaCollector {
       const url = joinUrl(root, "api/metrics/activity");
       url.searchParams.set("limit", String(ACTIVITY_PAGE_LIMIT));
       url.searchParams.set("page", String(page));
-      url.searchParams.set("sort", "timestamp");
       url.searchParams.set("order", "desc");
       const result = await this.requestJson(url, signal, "base");
       if (!result.ok) {
@@ -1307,7 +1320,9 @@ export class LlamaCollector {
     // The subsequent probe still enforces loopback and a real Strata/Flyx API.
     if (this.workerSpecs.length === 0) {
       for (const item of this.running) {
-        if (item.proxy === undefined) continue;
+        // v279 advertises the proxy before the worker has a listening socket.
+        // A failed discovery here would suppress the first ready poll for 15s.
+        if (item.proxy === undefined || item.state === "starting") continue;
         try {
           const url = assertLoopbackUrl(item.proxy);
           add({ id: url.href, url });
@@ -1374,7 +1389,8 @@ export class LlamaCollector {
     let lastError = "unrecognized telemetry response";
 
     for (const kind of order) {
-      const result = await this.requestJson(workerEndpoint(target.url, kind), signal, "worker");
+      const endpoint = workerEndpoint(target.url, kind);
+      const result = await this.requestJson(endpoint, signal, "worker");
       if (!result.ok) {
         lastError = result.error ?? `HTTP ${result.status ?? "?"}`;
         continue;
@@ -1389,6 +1405,23 @@ export class LlamaCollector {
         continue;
       }
       this.workerKinds.set(target.id, kind);
+      if (kind === "strata") {
+        const task = snapshot.engine.task ?? {};
+        if (task.slots === undefined || task.slotsTotal === undefined) {
+          const { value } = await this.requestJson(new URL("slots", endpoint), signal, "worker");
+          if (Array.isArray(value) && value.length && value.every(s => typeof asObject(s).is_processing === "boolean")) {
+            task.slots = value.filter(s => asObject(s).is_processing).length;
+            task.slotsTotal = value.length;
+          } else {
+            const props = await this.requestJson(new URL("props", endpoint), signal, "worker");
+            task.slotsTotal ??= asNumber(asObject(props.value).total_slots);
+            const state = asObject(unwrapSnapshot(result.value).live).state;
+            if (state === "idle" || state === "unloaded") task.slots ??= 0;
+            else if (task.slotsTotal === 1 && (state === "reading" || state === "generating")) task.slots ??= 1;
+          }
+          snapshot.engine.task = task;
+        }
+      }
       this.workerRetryAt.delete(target.id);
       this.clearLogThrottle(`worker:${target.id}`);
       snapshot.origin = target.url.origin;
@@ -1582,7 +1615,7 @@ export class LlamaCollector {
   }
 
   private rowKey(source: string, row: RequestRow): string {
-    return `${source}|${row.engineId ?? ""}|${row.id}`;
+    return `${source}|${row.engineId ?? ""}|${row.id}|${row.ended}`;
   }
 
   private isSeen(source: string, row: RequestRow): boolean {

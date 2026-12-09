@@ -27,7 +27,7 @@ bun run start
 | `bun run src/cli.ts` | 托管 llama-swap，等待 `/v1/models` 就绪，全屏监控 |
 | `bun run src/cli.ts --plain` | 相同的托管和持久化，以文本日志替代 TUI |
 | `bun run src/cli.ts --attach --listen 127.0.0.1:8080` | 不启停已有服务；API 不可达时仍监控硬件并退避重试 |
-| `bun run src/cli.ts --monitor` | `--attach` 的别名 |
+| `bun run monitor` | 只附着监控；等同于 `bun run src/cli.ts --monitor` |
 | `bun run src/cli.ts --config ./deck.toml --tunnel` | 读取指定配置，服务就绪后再托管 cloudflared |
 | `bun run src/cli.ts --help` / `--version` | 帮助 / 版本 |
 

@@ -39,7 +39,7 @@ const UNIT: Record<Metric, string> = {
   gpu: "%",
   bandwidth: "%",
   coreMHz: "MHz",
-  decode: "t/s",
+  decode: "tok/s",
   vramGiB: "GiB",
   temp: "\u00b0C",
   fan: "%",

@@ -46,6 +46,8 @@ export interface Engine {
     prefilled?: number; elapsedMs?: number; accepted?: number; drafted?: number;
     slots?: number; slotsTotal?: number; queued?: number;
     context?: number; kvUsed?: number; kvTotal?: number;
+    /** Configured VRAM positions per layer; not the number of occupied tokens. */
+    kvResident?: number;
   };
   mtp?: number; cache: string[];
 }

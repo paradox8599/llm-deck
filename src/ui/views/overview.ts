@@ -11,7 +11,7 @@ export interface OverviewState { window: number; selected: number }
 const durations: Record<WindowName, number> = { "15s": 15, "1m": 60, "5m": 300,
   "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 };
 const plots: [string, Metric, Metric?][] = [
-  ["KV 驻留", "kvPct"], ["MTP 接受率", "mtp"], ["GPU 核心 / 带宽", "gpu", "bandwidth"],
+  ["Decode 速度", "decode"], ["MTP 接受率", "mtp"], ["GPU 核心 / 带宽", "gpu", "bandwidth"],
   ["GPU 核心频率", "coreMHz"], ["GPU 功耗", "watts"], ["GPU 温度 / 风扇", "temp", "fan"],
   ["CPU 利用率", "cpu"], ["CPU 功耗", "cpuWatts"], ["RAM / Swap", "ramGiB", "swapGiB"],
 ];
@@ -87,7 +87,7 @@ export function overview(s: Screen, pos: OverviewState): View {
       rows = s.db.list("all", undefined, recent.capacity);
       select(pos.selected);
       recent.update(rows, pos.selected, padDisplayEnd(
-        `最新 ${rows.length} / ${recent.capacity}    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, s.width - 4));
+        `最新 ${rows.length} / 共 ${s.db.count()} 条    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, s.width - 4));
     },
     key(name) {
       if (name === "left" || name === "right" || name === "r")

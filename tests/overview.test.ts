@@ -9,7 +9,7 @@ import { mountUI } from "../src/ui/app";
 import { palette } from "../src/ui/theme";
 
 const plotTitles = [
-  ["KV 驻留", "MTP 接受率", "GPU 核心 / 带宽"],
+  ["Decode 速度", "MTP 接受率", "GPU 核心 / 带宽"],
   ["GPU 核心频率", "GPU 功耗", "GPU 温度 / 风扇"],
   ["CPU 利用率", "CPU 功耗", "RAM / Swap"],
 ];
@@ -37,7 +37,7 @@ for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 16], [120, 40, 
       const lines = rows(), recent = lines.findIndex(row => row.includes("最近请求"));
       const first = recent + 3, last = first + capacity - 1;
       expect(lines).toHaveLength(height);
-      expect(lines[recent + 1]).toContain(`最新 ${capacity} / ${capacity}`);
+      expect(lines[recent + 1]).toContain(`最新 ${capacity} / 共 ${db.list("all").length} 条`);
       expect(lines[recent + 2]).toMatch(/时间.+状态.+模型.+输入 \(缓存%\).+输出.+总耗时/);
       expect(lines.slice(first, last + 1).every(row => /\d\d:\d\d:\d\d/.test(row))).toBe(true);
       expect(lines[last + 1]).toMatch(/^└/);
@@ -66,7 +66,7 @@ for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 16], [120, 40, 
         term.resize(120, 40);
         await term.flush();
         const resized = rows(), recent = resized.findIndex(row => row.includes("最近请求"));
-        expect(resized[recent + 1]).toContain("最新 5 / 5");
+        expect(resized[recent + 1]).toContain(`最新 5 / 共 ${db.list("all").length} 条`);
         expect(resized[recent + 7]).toContain("▸");
         term.mockInput.pressEnter();
         await term.flush();
@@ -155,10 +155,31 @@ test("session counters narrow their gaps before abbreviating labels", async () =
   } finally { await close(); }
 });
 
+for (const width of [175, 115]) {
+  test(`the engine badge fits the full Strata phase at ${width} columns`, async () => {
+    const { state, term, rows, close } = await open(width, 55);
+    try {
+      state.engine.model = "qwen4-35b-a3b";
+      for (const [phase, color] of [["reading the prompt", palette.amber], ["answering", palette.cyan]]) {
+        state.engine.phase = phase;
+        term.mockInput.pressArrow("right");
+        await term.flush();
+        const frame = rows();
+        const row = frame.findIndex(line => line.includes("推理实时引擎")) + 1;
+        expect(Bun.stringWidth(frame[row]!)).toBe(width);
+        expect(cells(frame[row]!)[1]).toContain(phase.toUpperCase());
+        const badge = term.captureSpans().lines[row]!.spans.find(span => span.text.includes(phase.toUpperCase()));
+        expect(badge?.bg.equals(parseColor(color))).toBe(true);
+      }
+    } finally { await close(); }
+  });
+}
+
 test("wide matrix has three rows of three 8-line plots, one legend line and five canvas lines per plot", async () => {
   const { rows, close } = await open(175, 55);
   try {
-    const lines = rows(), start = lines.findIndex(line => line.startsWith("┌─ KV 驻留"));
+    const lines = rows(), start = lines.findIndex(line => line.startsWith("┌─ Decode 速度"));
+    expect(cells(lines[start + 1]!)[0]).toContain("tok/s");
     const recent = lines.findIndex(line => line.includes("最近请求"));
     expect(recent - start - 1).toBe(24);
     for (const [index, titles] of plotTitles.entries()) {

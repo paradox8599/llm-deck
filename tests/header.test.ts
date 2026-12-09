@@ -37,7 +37,7 @@ for (const width of [175, 120, 115]) {
         expect(bar).toContain(field);
       expect(bar).toMatch(/· \d\d:\d\d:\d\d/);
       expect(bar).toContain("Qwen4-35B-A3B");
-      expect(bar).toContain("Decode");
+      expect(bar).toContain("DECODE");
       expect(bar).toContain("52.3 tok/s");
       if (width >= 140) {
         expect(bar).toContain("状态大屏");
@@ -64,7 +64,7 @@ for (const [width, fullLabels] of [[114, true], [74, false]] as const) {
       const [identity, nav, body] = lines;
       expect(Bun.stringWidth(identity!)).toBe(width);
       expect(Bun.stringWidth(nav!)).toBe(width);
-      for (const field of ["LLM DECK", "托管服务", "API ●", "Qwen4-35B-A3B", "Decode", "52.3 tok/s"])
+      for (const field of ["LLM DECK", "托管服务", "API ●", "Qwen4-35B-A3B", "DECODE", "52.3 tok/s"])
         expect(identity).toContain(field);
       expect(identity).toMatch(/· \d\d:\d\d:\d\d/);
       expect(identity!.trimEnd()).toContain("tok/s");
@@ -95,7 +95,7 @@ test("a long model is ellipsized without losing the phase or rate", async () => 
       const bar = lines[0]!;
       expect(Bun.stringWidth(bar)).toBe(width);
       expect(bar).toContain("…");
-      expect(bar).toMatch(/Decode|DEC/);
+      expect(bar).toContain("DEC");
       expect(bar).toMatch(/tok\/s|t\/s$/);
       expect(bar.trimEnd()).toMatch(/tok\/s$|t\/s$/);
       // The short identity block and the live rate never overlap.
@@ -103,6 +103,20 @@ test("a long model is ellipsized without losing the phase or rate", async () => 
     } finally { await stop(); db.close(); }
   }
 });
+
+for (const width of [175, 115, 50]) {
+  test(`prompt-reading phase and prefill rate fit the ${width}-column header`, async () => {
+    const state = snapshot();
+    state.engine.phase = "reading the prompt";
+    const { db, stop, rows } = await open(width, 30, state);
+    try {
+      const bar = rows()[0]!;
+      expect(Bun.stringWidth(bar)).toBe(width);
+      if (width >= 115) expect(bar.trimEnd()).toMatch(/READING THE PROMPT +812\.4 tok\/s$/);
+      else expect(bar.trimEnd()).toMatch(/812(?:\.4 tok| t)\/s$/);
+    } finally { await stop(); db.close(); }
+  });
+}
 
 test("the same header follows the active tab on every page", async () => {
   const { term, db, stop, rows } = await open(175, 30);

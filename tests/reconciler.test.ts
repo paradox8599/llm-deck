@@ -44,6 +44,18 @@ function engineCount(store: RequestStore): number {
 }
 
 describe("Reconciler", () => {
+  test("stores NULL for failed and empty stages, including late failure backfills", () => {
+    const { store } = newStore();
+    const rec = new Reconciler(store);
+    const sample = { model: "m", ended: 10, input: 20, output: 10, prefill: 110, decode: 50 };
+    rec.ingest([{ ...sample, id: "failure", status: "Done" }], []);
+    rec.ingest([], [{ ...sample, engineId: "engine", status: "Error" }]);
+    rec.ingest([{ ...sample, ended: 10000, id: "empty", status: "Done", input: 0, decode: -1 }], []);
+    rec.ingest([{ ...sample, ended: 20000, id: "http", status: "Error", http: 404 }],
+      [{ ...sample, ended: 20000, engineId: "engine" }]);
+    expect(store.connection().query("SELECT COUNT(*) AS n FROM requests WHERE prefill IS NULL AND decode IS NULL").get()).toEqual({ n: 3 });
+  });
+
   test("late engine record backfills a request that arrived first", () => {
     const { store } = newStore();
     const rec = new Reconciler(store);
@@ -262,7 +274,7 @@ describe("Reconciler", () => {
 
     rec.ingest(
       [req({ id: "r1", model: "m", ended: 10000, status: "Done", input: 10, prefill: 999 })],
-      [engine({ engineId: "e1", model: "m", ended: 10000, input: 10, prefill: 50, decode: 60 })],
+      [engine({ engineId: "e1", model: "m", ended: 10000, input: 10, output: 20, prefill: 50, decode: 60 })],
     );
 
     const row = store.list("all")[0]!;

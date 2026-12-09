@@ -84,20 +84,14 @@ function navLine(tab: number, full: boolean): Line {
   return { raw, content: new StyledText(chunks) };
 }
 
-function speedOf(state: Snapshot) {
-  const engine = state.engine;
-  return engine.phase?.toLowerCase().includes("prefill") ? engine.prefill : engine.decode;
-}
-
 function metricLine(state: Snapshot, width: number): Line {
   const engine = state.engine;
   const model = engine.model ?? "无活跃模型";
-  const phase = engine.phase ?? "等待引擎";
-  const value = speedOf(state);
+  const phase = engine.phase?.toUpperCase() ?? "等待引擎";
+  const prefill = phase.includes("PREFILL") || phase === "READING THE PROMPT";
+  const value = prefill ? engine.prefill : engine.decode;
   const speed = `${fmt(value, 1)} tok/s`;
-  const lower = phase.toLowerCase();
-  const shortPhase = lower.includes("prefill") ? "PRE" : lower.includes("decode") ? "DEC"
-    : lower.includes("idle") ? "IDLE" : shorten(phase, 4);
+  const shortPhase = prefill ? "PRE" : phase.includes("DECODE") ? "DEC" : shorten(phase, 4);
   const compactSpeed = `${fmt(value, 0)} t/s`;
   const variants = [
     { pieces: [piece(phase, muted(phase)), piece(speed, amber(speed))], raw: `${phase}  ${speed}`, separator: "  " },
@@ -107,8 +101,7 @@ function metricLine(state: Snapshot, width: number): Line {
   ];
   // The rate and phase outrank the model name, so drop detail only when the
   // suffix itself no longer fits. Whenever four cells remain, keep the model.
-  const chosen = variants.find((item) => Bun.stringWidth(item.raw) + 6 <= width)
-    ?? variants.find((item) => Bun.stringWidth(item.raw) <= width);
+  const chosen = variants.find((item) => Bun.stringWidth(item.raw) <= width);
   if (!chosen) {
     const clamped = shorten(compactSpeed, width);
     return join([piece(clamped, amber(clamped))]);
@@ -182,8 +175,8 @@ export function header(s: Screen, initialTab: number): HeaderView {
         ?? brandFallback(maxLeft);
       const leftBlock = Bun.stringWidth(left.raw) + 1;
       const maxRight = Math.max(1, width - leftBlock - Bun.stringWidth(nav.raw) - 2);
-      const needed = metricLine(s.state, maxRight).raw;
-      const rightWidth = Math.max(1, Math.min(Bun.stringWidth(needed), maxRight));
+      const right = metricLine(s.state, maxRight);
+      const rightWidth = Math.max(1, Math.min(Bun.stringWidth(right.raw), maxRight));
       const navWidth = Math.max(1, width - leftBlock - rightWidth);
 
       oneLeft.width = leftBlock;
@@ -191,14 +184,14 @@ export function header(s: Screen, initialTab: number): HeaderView {
       oneNav.width = navWidth;
       oneNav.content = nav.content;
       oneRight.width = rightWidth;
-      oneRight.content = metricLine(s.state, rightWidth).content;
+      oneRight.content = right.content;
     } else {
       // Keep roughly half the row for the live model, phase and rate.
       const maxLeft = Math.max(8, width - 30);
       const left = leftCandidates(s.state, maxLeft).find((line) => Bun.stringWidth(line.raw) <= maxLeft)
         ?? brandFallback(maxLeft);
-      const leftBlock = Math.min(width, Bun.stringWidth(left.raw) + 1);
-      const rightWidth = Math.max(1, width - leftBlock);
+      const leftBlock = Math.min(width - 1, Bun.stringWidth(left.raw) + 1);
+      const rightWidth = width - leftBlock;
 
       twoLeft.width = leftBlock;
       twoLeft.content = left.content;
