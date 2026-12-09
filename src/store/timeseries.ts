@@ -65,8 +65,7 @@ const BUCKETS: Record<WindowName, BucketSpec> = {
 
 interface Bucket {
   index: number;
-  /** Number of points folded into this bucket. */
-  n: number;
+  hasSnapshot: boolean;
   /** Per-metric sum and count. A metric without samples keeps both at zero. */
   sums: Float64Array;
   counts: Uint32Array;
@@ -96,7 +95,7 @@ class BucketRing {
 
     const bucket: Bucket = {
       index,
-      n: 0,
+      hasSnapshot: false,
       sums: new Float64Array(METRICS.length),
       counts: new Uint32Array(METRICS.length),
     };
@@ -115,11 +114,12 @@ class BucketRing {
     const out: Point[] = [];
     const span = this.spec.ms;
     for (const bucket of this.slots) {
-      if (!bucket || bucket.n === 0) continue;
+      if (!bucket) continue;
       const start = bucket.index * span;
       if (start + span <= from || start >= now || start + span > cutoff) continue;
       const at = Math.max(start, from);
       const point: Point = { at };
+      if (!bucket.hasSnapshot) point.requestCompletion = true;
       let hasMetric = false;
       for (let i = 0; i < METRICS.length; i++) {
         const count = bucket.counts[i]!;
@@ -133,7 +133,7 @@ class BucketRing {
   }
 
   private fold(bucket: Bucket, p: Point): void {
-    bucket.n++;
+    if (!p.requestCompletion) bucket.hasSnapshot = true;
     for (let i = 0; i < METRICS.length; i++) {
       const value = p[METRICS[i]!];
       if (value === undefined || !Number.isFinite(value)) continue;
@@ -167,6 +167,13 @@ export class TimeSeries {
       "6h": new BucketRing(BUCKETS["6h"]),
       "24h": new BucketRing(BUCKETS["24h"]),
     };
+  }
+
+  addCompletedMtp(ended: number, mtp: number, now: number = Date.now()): void {
+    // Keep the actual finish time for recent backfills and cap clock skew at
+    // now. Older imports must not create apparent recent completions.
+    if (!Number.isFinite(ended) || ended < now - RAW_MAX_AGE_MS) return;
+    this.add({ at: Math.min(ended, now), mtp: mtp * 100, requestCompletion: true });
   }
 
   add(p: Point): void {

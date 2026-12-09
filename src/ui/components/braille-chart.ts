@@ -94,20 +94,28 @@ function niceCeil(value: number): number {
  * upper tick; other metrics scale to the observed peak.
  */
 export function scaleFor(points: Point[], metric: Metric, limit?: number): Scale {
+  let current: number | undefined;
   let peak: number | undefined;
   let count = 0;
   for (const point of points) {
+    if (point.requestCompletion && metric !== "mtp") continue;
     const value = point[metric];
-    if (!finite(value)) continue;
+    if (!finite(value)) {
+      if (metric !== "mtp") current = undefined;
+      continue;
+    }
+    current = value;
     count++;
     if (peak === undefined || value > peak) peak = value;
   }
-  const current = points.at(-1)?.[metric];
-
   const capacity = CAPACITY.has(metric) && finite(limit) && limit > 0 ? limit : undefined;
-  const hi = PERCENT.has(metric) ? 100 : metric === "temp" ? 95
-    : capacity ?? (metric === "decode" ? Math.max(1, Math.ceil(peak ?? 0)) : niceCeil(peak ?? 0));
-  return { lo: metric === "temp" ? 20 : 0, hi, current: finite(current) ? current : undefined, peak, count };
+  let hi: number;
+  if (PERCENT.has(metric)) hi = 100;
+  else if (metric === "temp") hi = 95;
+  else if (metric === "coreMHz") hi = Math.max(1, Math.ceil((peak ?? 0) / 500)) * 500;
+  else if (metric === "decode") hi = Math.max(1, Math.ceil(peak ?? 0));
+  else hi = capacity ?? niceCeil(peak ?? 0);
+  return { lo: metric === "temp" ? 20 : 0, hi, current, peak, count };
 }
 
 function tickText(value: number, metric: Metric): string {
@@ -323,6 +331,7 @@ export class BrailleChart extends FrameBufferRenderable {
     let previous: { x: number; y: number } | undefined;
 
     for (const point of points) {
+      if (point.requestCompletion && metric !== "mtp") continue;
       if (point.at < this.from || point.at > this.to) {
         previous = undefined;
         continue;

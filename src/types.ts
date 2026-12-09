@@ -80,4 +80,4 @@ export interface Snapshot {
 }
 export type Metric = "kvPct" | "mtp" | "gpu" | "bandwidth" | "coreMHz" | "watts" | "temp" | "fan"
   | "cpu" | "cpuWatts" | "ramGiB" | "swapGiB" | "decode" | "vramGiB";
-export type Point = { at: number } & Partial<Record<Metric, number>>;
+export type Point = { at: number; requestCompletion?: true } & Partial<Record<Metric, number>>;

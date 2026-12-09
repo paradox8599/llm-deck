@@ -62,6 +62,13 @@ describe("scaleFor", () => {
     expect(scaleFor([{ at: 0, decode: 12.1 }, { at: 1, decode: 37.2 }], "decode"))
       .toMatchObject({ lo: 0, hi: 38 });
   });
+
+  test("rounds the core clock ceiling up in 500 MHz steps with a 500 MHz minimum", () => {
+    for (const [coreMHz, hi] of [[0, 500], [210, 500], [500, 500], [501, 1000], [2754, 3000]]) {
+      expect(scaleFor([{ at: 0, coreMHz }], "coreMHz")).toMatchObject({ lo: 0, hi });
+    }
+    expect(scaleFor([], "coreMHz").hi).toBe(500);
+  });
 });
 
 describe("BrailleChart", () => {
@@ -120,6 +127,47 @@ describe("BrailleChart", () => {
       expect(lines[3]).toMatch(/^ 50% /);
       expect(lines[5]).toMatch(/^ 0% /);
       expect(lines.slice(1).join("\n")).not.toContain("○");
+    } finally { await setup.dispose(); }
+  });
+
+  test("draws single and sparse MTP points with the latest measured value and peak", async () => {
+    const setup = await createTestRenderer({ width: 36, height: 6 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 36, 6, "mtp");
+      setup.renderer.root.add(chart);
+      const completion: Point = { at: 200, mtp: 75, requestCompletion: true };
+      chart.update([completion, { at: 500, gpu: 20 }], 0, 1000);
+      await setup.renderOnce();
+      const [legend, ...plot] = setup.captureCharFrame().split("\n");
+      expect(legend).toContain("● MTP 现 75% 峰 75%");
+      expect([...plot.join("")].filter(char => BRAILLE.test(char))).toHaveLength(1);
+
+      chart.update([completion, { at: 500, gpu: 20 }, { at: 800, mtp: 0, requestCompletion: true },
+        { at: 1000, gpu: 25 }], 0, 1000);
+      await setup.renderOnce();
+      const [sparseLegend, ...sparsePlot] = setup.captureCharFrame().split("\n");
+      expect(sparseLegend).toContain("● MTP 现 0% 峰 75%");
+      expect([...sparsePlot.join("")].filter(char => BRAILLE.test(char))).toHaveLength(2);
+    } finally { await setup.dispose(); }
+  });
+
+  test("renders MHz with the rounded core clock axis and ignores MTP completion points", async () => {
+    const setup = await createTestRenderer({ width: 36, height: 6 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 36, 6, "coreMHz");
+      setup.renderer.root.add(chart);
+      const clocks = [{ at: 0, coreMHz: 2754 }, { at: 8, coreMHz: 210 }];
+      chart.update(clocks, 0, 10);
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      const [legend, topTick] = frame.split("\n");
+      expect(legend).toContain("● 核心 现 210MHz 峰 2754MHz");
+      expect(topTick).toMatch(/^ 3000 /);
+
+      chart.update([...clocks, { at: 4, mtp: 75, requestCompletion: true },
+        { at: 10, mtp: 25, requestCompletion: true }], 0, 10);
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toBe(frame);
     } finally { await setup.dispose(); }
   });
 

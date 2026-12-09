@@ -83,7 +83,9 @@ async function main() {
       const [{ Reconciler }, { LlamaCollector }] = await Promise.all([
         import("./store/reconciler"), import("./collectors/llama"),
       ]);
-      const reconciler = new Reconciler(db);
+      const reconciler = new Reconciler(db, {
+        onCompletedMtp: row => series.addCompletedMtp(row.ended, row.mtp),
+      });
       collector = new LlamaCollector(config.api, config.workers, e => { state.engine = e; },
         (rows, metrics) => reconciler.ingest(rows, metrics), log);
       stopGpu = startGpu(g => { state.gpu = g; }, rows => { state.processes = rows; }, log);

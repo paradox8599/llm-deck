@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Reconciler } from "../src/store/reconciler";
 import { RequestStore } from "../src/store/db";
+import { TimeSeries } from "../src/store/timeseries";
 import type { EngineRecord, RequestRow, Status } from "../src/types";
 
 const TMP_ROOT = join(import.meta.dir, "../.local/tmp");
@@ -81,6 +82,42 @@ describe("Reconciler", () => {
     expect(row.durationMs).toBe(100);
     // The backfill must invalidate the cached aggregation.
     expect(store.stats("all")[0]!.decodeMean).toBe(60);
+  });
+
+  test("plots late MTP at the request's completion time once, even after replays and backfills", () => {
+    const { store } = newStore();
+    const now = 100_000;
+    const series = new TimeSeries();
+    const rec = new Reconciler(store, {
+      onCompletedMtp: row => series.addCompletedMtp(row.ended, row.mtp, now),
+    });
+    const row = req({ id: "r1", model: "m", ended: now - 2000, status: "Done" });
+    const sparse = engine({ engineId: "e1", model: "m", ended: now - 2500 });
+    rec.ingest([row], [sparse]);
+    expect(series.read("15s", now)).toEqual([]);
+
+    const enriched = { ...sparse, status: "Stopped" as const, mtp: 0.75 };
+    rec.ingest([], [enriched]);
+    rec.ingest([row], [enriched]);
+    rec.ingest([], [{ ...enriched, output: 20 }]);
+    expect(series.read("15s", now)).toEqual([
+      { at: row.ended, mtp: 75, requestCompletion: true },
+    ]);
+  });
+
+  test("emits only valid MTP after considering the final status in the ingest batch", () => {
+    const { store } = newStore();
+    const observed: string[] = [];
+    const rec = new Reconciler(store, { onCompletedMtp: row => observed.push(row.id) });
+    const rows: RequestRow[] = [
+      { id: "zero", model: "m", ended: 10_000, status: "Done", mtp: 0 },
+      { id: "error", model: "m", ended: 20_000, status: "Done", mtp: 0.5 },
+      { id: "out-of-range", model: "m", ended: 30_000, status: "Done", mtp: 1.01 },
+      { id: "non-finite", model: "m", ended: 40_000, status: "Done", mtp: Infinity },
+    ];
+    rec.ingest(rows, [{ engineId: "e1", model: "m", ended: 20_000, status: "Error" }]);
+    rec.ingest(rows, []);
+    expect(observed).toEqual(["zero"]);
   });
 
   test("late request backfills an engine record that arrived first", () => {
@@ -487,14 +524,15 @@ describe("Reconciler", () => {
 
   test("rolls back every write when an ingest throws midway", () => {
     const { store } = newStore();
-    const rec = new Reconciler(store);
+    const observed: string[] = [];
+    const rec = new Reconciler(store, { onCompletedMtp: row => observed.push(row.id) });
 
     // A later request binds an unsupported value; the earlier insert must
     // roll back too.
     expect(() =>
       rec.ingest(
         [
-          req({ id: "good", model: "m", ended: 10000, status: "Done" }),
+          req({ id: "good", model: "m", ended: 10000, status: "Done", mtp: 0.5 }),
           req({ id: "bad", model: {} as unknown as string, ended: 20000, status: "Done" }),
         ],
         [],
@@ -502,6 +540,7 @@ describe("Reconciler", () => {
     ).toThrow();
     expect(store.list("all")).toHaveLength(0);
     expect(store.stats("all")).toEqual([]);
+    expect(observed).toEqual([]);
 
     // A failing engine write must also roll back an already inserted request.
     expect(() =>

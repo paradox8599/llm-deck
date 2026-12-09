@@ -25,6 +25,22 @@ describe("TimeSeries", () => {
     expect(points[points.length - 1]!.gpu).toBe(119);
   });
 
+  test("keeps recent completion timestamps, caps future timestamps, and ignores stale history", () => {
+    const series = new TimeSeries(), now = 1_000_000;
+    series.addCompletedMtp(now - 20 * 60_000, 0.25, now);
+    series.addCompletedMtp(now - 1_000, 0, now);
+    series.addCompletedMtp(now + 5_000, 1, now);
+    expect(series.read("1h", now)).toEqual([
+      { at: now - 1_000, mtp: 0, requestCompletion: true },
+      { at: now, mtp: 100, requestCompletion: true },
+    ]);
+    const later = now + 30 * 60_000;
+    series.add({ at: later, gpu: 20 });
+    expect(series.read("1h", later)).toEqual([
+      { at: 990_000, mtp: 50, requestCompletion: true },
+      { at: later, gpu: 20 },
+    ]);
+  });
   test("all seven windows retain history beyond the raw ring", () => {
     const series = new TimeSeries();
     const step = 60_000;

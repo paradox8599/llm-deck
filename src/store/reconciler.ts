@@ -6,9 +6,19 @@ import { withRequestRates } from "../request-rates";
 /** Default maximum |request.ended - engine.ended| for a candidate match. */
 export const MATCH_WINDOW_MS = 5000;
 
+type CompletedMtp = Pick<RequestRow, "id" | "ended"> & { mtp: number };
+
 export interface ReconcilerOptions {
   /** Override the candidate time window in milliseconds. */
   windowMs?: number;
+  /** A committed request's first valid completion measurement. */
+  onCompletedMtp?: (row: CompletedMtp) => void;
+}
+
+interface RequestMtp {
+  ended: number;
+  status: Status;
+  mtp: number | null;
 }
 
 interface EngineDbRow {
@@ -64,6 +74,8 @@ export class Reconciler {
   private readonly store: RequestStore;
   private readonly db: Database;
   private readonly windowMs: number;
+  private readonly onCompletedMtp?: ReconcilerOptions["onCompletedMtp"];
+  private readonly findRequestMtp: Statement<RequestMtp, [string]>;
   private readonly upsertEngine: Statement;
   private readonly findEngine: Statement;
   private readonly findRequestCandidates: Statement;
@@ -74,6 +86,8 @@ export class Reconciler {
     this.store = store;
     this.db = store.connection();
     this.windowMs = options.windowMs ?? MATCH_WINDOW_MS;
+    this.onCompletedMtp = options.onCompletedMtp;
+    this.findRequestMtp = this.db.prepare("SELECT ended, status, mtp FROM requests WHERE id = ?");
 
     // Worker history endpoints often return the same recent records every poll.
     // Enrich missing fields, but do not dirty the WAL (or invalidate stats) on replay.
@@ -142,6 +156,8 @@ export class Reconciler {
    */
   ingest(http: RequestRow[], engine: EngineRecord[]): void {
     if (!http.length && !engine.length) return;
+    const mtpIds = this.onCompletedMtp ? new Set<string>() : undefined;
+    const completedMtp: CompletedMtp[] = [];
     this.db.run("BEGIN IMMEDIATE");
     try {
       for (const row of http) {
@@ -149,7 +165,11 @@ export class Reconciler {
         // key for legacy rows and qualify collisions by their completion time.
         const previous = /^https?:\/\/[^/]+:\d+$/.test(row.id)
           ? this.db.query<{ ended: number }, [string]>("SELECT ended FROM requests WHERE id = ?").get(row.id) : null;
-        this.store.put(previous && previous.ended !== row.ended ? { ...row, id: `${row.id}:${row.ended}` } : row);
+        const request = previous && previous.ended !== row.ended ? { ...row, id: `${row.id}:${row.ended}` } : row;
+        if (mtpIds && request.mtp !== undefined && !this.findRequestMtp.get(request.id)) {
+          mtpIds.add(request.id);
+        }
+        this.store.put(request);
       }
 
       let backfilled = false;
@@ -179,12 +199,21 @@ export class Reconciler {
         if (!result.changes) continue;
         const merged = this.findEngine.get(identity) as EngineDbRow | null;
         if (merged && merged.claimed === 1 && merged.claimedBy !== null) {
-          this.applyEngine(merged, merged.claimedBy);
+          this.applyEngine(merged, merged.claimedBy, mtpIds);
           backfilled = true;
         } else needsMatch = true;
       }
 
-      if (needsMatch) this.reconcile();
+      if (needsMatch) this.reconcile(mtpIds);
+      // Read the final status once per ID, after all claims and backfills in
+      // this transaction. Replays cannot re-emit an already stored MTP value.
+      for (const id of mtpIds ?? []) {
+        const row = this.findRequestMtp.get(id);
+        if (row && row.status !== "Error" && row.mtp !== null &&
+            Number.isFinite(row.mtp) && row.mtp >= 0 && row.mtp <= 1) {
+          completedMtp.push({ id, ended: row.ended, mtp: row.mtp });
+        }
+      }
       this.db.run("COMMIT");
       if (backfilled) this.store.markChanged();
     } catch (error) {
@@ -195,9 +224,10 @@ export class Reconciler {
       }
       throw error;
     }
+    for (const row of completedMtp) this.onCompletedMtp?.(row);
   }
 
-  private reconcile(): void {
+  private reconcile(mtpIds?: Set<string>): void {
     const engines = this.db
       .query("SELECT * FROM engine_records WHERE claimed = 0")
       .all() as EngineDbRow[];
@@ -234,7 +264,7 @@ export class Reconciler {
       const requestId = candidates[0];
       if (engineCountByRequest.get(requestId) !== 1) continue; // ambiguous on the request side
 
-      this.applyEngine(engine, requestId);
+      this.applyEngine(engine, requestId, mtpIds);
       this.claimEngine.run(requestId, engine.rid);
       claimedAny = true;
     }
@@ -242,7 +272,10 @@ export class Reconciler {
     if (claimedAny) this.store.markChanged();
   }
 
-  private applyEngine(engine: EngineDbRow, requestId: string) {
+  private applyEngine(engine: EngineDbRow, requestId: string, mtpIds?: Set<string>) {
+    if (mtpIds && engine.mtp !== null && this.findRequestMtp.get(requestId)?.mtp === null) {
+      mtpIds.add(requestId);
+    }
     const status = promotableStatus(engine.status);
     const valid = status !== "Error" && (engine.http ?? 0) < 400 ? 1 : 0;
     this.claimRequest.run(status, status, engine.durationMs, engine.input, engine.output, engine.cached,
