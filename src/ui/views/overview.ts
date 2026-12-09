@@ -1,20 +1,48 @@
-import { ScrollBoxRenderable } from "@opentui/core";
-import { WINDOWS, type WindowName } from "../../store/timeseries";
+import { ScrollBoxRenderable, StyledText, fg } from "@opentui/core";
+import { WINDOWS, WINDOW_MS, type WindowName } from "../../store/timeseries";
 import type { Metric, RequestRow } from "../../types";
 import { BrailleChart } from "../components/braille-chart";
 import { WIDE_HEADER } from "../components/header";
 import { recentRequests } from "../components/recent-requests";
 import { statusCards } from "../components/status-cards";
-import { box, padDisplayEnd, panel, type Screen, type View } from "../layout";
+import { box, clock, padDisplayEnd, padDisplayStart, panel, text, type Screen, type View } from "../layout";
+import { palette as p } from "../theme";
 
 export interface OverviewState { window: number; selected: number }
-const durations: Record<WindowName, number> = { "15s": 15, "1m": 60, "5m": 300,
-  "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 };
+const bright = fg(p.text), amber = fg(p.amber), muted = fg(p.muted);
 const plots: [string, Metric, Metric?][] = [
   ["Decode 速度", "decode"], ["MTP 接受率", "mtp"], ["GPU 核心 / 带宽", "gpu", "bandwidth"],
   ["GPU 核心频率", "coreMHz"], ["GPU 功耗", "watts"], ["GPU 温度 / 风扇", "temp", "fan"],
   ["CPU 利用率", "cpu"], ["CPU 功耗", "cpuWatts"], ["RAM / Swap", "ramGiB", "swapGiB"],
 ];
+
+function timeRange(from: number, to: number) {
+  const start = new Date(from), end = new Date(to);
+  if (start.toDateString() === end.toDateString()) return `${clock(from)} — ${clock(to)}`;
+  const stamp = (date: Date) => {
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${month}-${day} ${clock(date.getTime()).slice(0, 5)}`;
+  };
+  return `${stamp(start)} — ${stamp(end)}`;
+}
+
+function timeBar(width: number, win: WindowName, from: number, to: number) {
+  const title = " 实时走势  ";
+  const labels = WINDOWS.map(name => name === win ? `【${name}】` : name);
+  const full = title + labels.join(" ");
+  const compact = ` 近 ${win}`;
+  const range = timeRange(from, to);
+  const showWindows = Bun.stringWidth(`${full}  ${range}`) < width;
+  const rightWidth = width - 1 - Bun.stringWidth(showWindows ? full : compact);
+  const direction = " · 左旧右新";
+  const showDirection = width >= WIDE_HEADER && Bun.stringWidth(range + direction) + 2 <= rightWidth;
+  const left = showWindows
+    ? [bright(title), ...labels.map((label, i) => (WINDOWS[i] === win ? amber : muted)(`${i ? " " : ""}${label}`))]
+    : [amber(compact)];
+  const right = bright(padDisplayStart(range, rightWidth - (showDirection ? Bun.stringWidth(direction) : 0)));
+  return new StyledText(showDirection ? [...left, right, muted(direction)] : [...left, right]);
+}
 
 // Integer cell boundaries, including a real terminal column between neighbours.
 function trackWidth(width: number, tracks: number, index: number) {
@@ -28,8 +56,9 @@ export function overview(s: Screen, pos: OverviewState): View {
   const columns = wide ? 3 : s.width >= 80 ? 2 : 1;
   const gap = 1, statusHeight = 17, plotHeight = 8;
   const topHeight = wide ? statusHeight : 3 * statusHeight + 2 * gap;
-  const plotBand = Math.ceil(plots.length / columns) * plotHeight;
-  const contentHeight = topHeight + gap + plotBand;
+  const timeBarHeight = 1;
+  const bandHeight = timeBarHeight + Math.ceil(plots.length / columns) * plotHeight;
+  const contentHeight = topHeight + gap + bandHeight;
   const minRecentHeight = wide ? 9 : 7;
   // Preserve live requests when the status and chart area needs to scroll.
   const topInset = wide && s.height > contentHeight + gap + minRecentHeight ? 1 : 0;
@@ -54,8 +83,9 @@ export function overview(s: Screen, pos: OverviewState): View {
   const cards = statusCards(s, { inference, gpu, host: wide ? available - inference - gpu : s.width });
   for (const column of cards.columns) top.add(column);
 
-  const band = box(s, { width: s.width, flexShrink: 0 });
+  const band = box(s, { width: s.width, height: bandHeight, flexShrink: 0 });
   content.add(band);
+  const rangeBar = text(s, band, timeBarHeight);
   const charts: BrailleChart[] = [];
   for (let first = 0; first < plots.length; first += columns) {
     const row = box(s, { flexDirection: "row", width: s.width, height: plotHeight, gap: 1, flexShrink: 0 });
@@ -76,23 +106,25 @@ export function overview(s: Screen, pos: OverviewState): View {
   let rows: RequestRow[] = [];
   const select = (index: number) => { pos.selected = Math.max(0, Math.min(index, rows.length - 1)); };
   return {
-    root, hints: `← → / r 时间窗   ↑ ↓ 选择   Enter 详情   ${needsScroll ? "PgUp/Dn 图区   " : ""}2 全部`,
+    root, hints: `h/l/r 时间窗  j/k 选择  Enter 详情  ${needsScroll ? "PgUp/Dn 图区  " : ""}2 全部`,
     refresh() {
       const stats = s.db.sessionStats();
       cards.update(stats);
-      const now = Date.now(), win = WINDOWS[pos.window]!, points = s.series.read(win, now);
+      const win = WINDOWS[pos.window]!, to = Date.now(), from = to - WINDOW_MS[win];
+      const points = s.series.read(win, to);
+      rangeBar.content = timeBar(s.width, win, from, to);
       const { gpu, host } = s.state;
       const limits = { watts: gpu.limitW, ramGiB: host.totalMiB == null ? undefined : host.totalMiB / 1024,
         swapGiB: host.swapTotalMiB == null ? undefined : host.swapTotalMiB / 1024 };
-      for (const chart of charts) chart.update(points, now - durations[win] * 1000, now, limits);
+      for (const chart of charts) chart.update(points, from, to, limits);
       rows = s.db.list("all", undefined, recent.capacity);
       select(pos.selected);
       recent.update(rows, pos.selected, padDisplayEnd(
         `最新 ${rows.length} / 共 ${s.db.count()} 条    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, s.width - 4));
     },
     key(name) {
-      if (name === "left" || name === "right" || name === "r")
-        pos.window = (pos.window + (name === "left" ? -1 : 1) + WINDOWS.length) % WINDOWS.length;
+      if (name === "left" || name === "h") pos.window = (pos.window + WINDOWS.length - 1) % WINDOWS.length;
+      if (name === "right" || name === "l" || name === "r") pos.window = (pos.window + 1) % WINDOWS.length;
       if (name === "down" || name === "j") select(pos.selected + 1);
       if (name === "up" || name === "k") select(pos.selected - 1);
       if (name === "pageup" || name === "pagedown") viewport?.scrollBy(name === "pageup" ? -1 : 1, "viewport");

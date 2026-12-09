@@ -35,7 +35,7 @@ export function system(s: Screen, pos: SystemState): View {
   const capacity = Math.max(1, s.height - topHeight - 3);
   const tail = text(s, logs, capacity, p.muted);
   return {
-    root, hints: "Space 暂停 / 恢复日志   ↑ ↓ 回看   PgUp/Dn 缓存与进程",
+    root, hints: "Space 暂停/恢复日志  j/k 回看  PgUp/Dn 缓存与进程",
     refresh() {
       cache.set(s.state.engine.cache.length ? s.state.engine.cache : ["暂无缓存快照"]);
       // Real sessions never collect per-process GPU use, so it stays unknown.

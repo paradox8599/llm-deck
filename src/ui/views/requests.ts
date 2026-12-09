@@ -1,4 +1,4 @@
-import { ScrollBoxRenderable } from "@opentui/core";
+import { ScrollBoxRenderable, StyledText, fg } from "@opentui/core";
 import type { ModelStats } from "../../store/db";
 import type { Period, RequestRow } from "../../types";
 import { requestTable, sizeColumns, type Column } from "../components/request-table";
@@ -7,6 +7,7 @@ import { palette as p } from "../theme";
 
 const periods: Period[] = ["session", "today", "7d", "all"];
 const labels = ["本次", "今日", "7天", "全部"];
+const amber = fg(p.amber), muted = fg(p.muted);
 export interface RequestsState { period: number; model?: string; selected: number; offset: number }
 
 const secs = (ms: number | null) => ms == null ? "—" : `${(ms / 1000).toFixed(2)}s`;
@@ -65,7 +66,7 @@ export function requests(s: Screen, pos: RequestsState): View {
   let count = 0, rows: RequestRow[] = [], models: string[] = [];
   function reset() { pos.offset = 0; pos.selected = 0; statsScroll.scrollTo(0); }
   return {
-    root, hints: "← → 时段  m 模型  e CSV  j/k 选择  PgUp/Dn 翻页  g/G 首末  [ ] 统计  Enter 详情",
+    root, hints: "h/l 时段 j/k 选择 m 模型 e CSV PgUp/Dn 翻页 g/G 首末 []统计 Enter 详情",
     refresh() {
       const per = periods[pos.period]!;
       const all = s.db.stats(per);
@@ -81,7 +82,10 @@ export function requests(s: Screen, pos: RequestsState): View {
       pos.offset = Math.max(0, Math.min(pos.offset, count - page, pos.selected));
       if (pos.selected >= pos.offset + page) pos.offset = pos.selected - page + 1;
       rows = s.db.list(per, pos.model, page, pos.offset);
-      filter.content = ` ${labels.map((n, i) => i === pos.period ? `【${n}】` : n).join("  ")}    模型: ${pos.model ?? "全部"}`;
+      filter.content = new StyledText([
+        ...labels.map((label, i) => i === pos.period ? amber(` 【${label}】 `) : muted(` ${label} `)),
+        amber(`   模型: ${pos.model ?? "全部"}`),
+      ]);
 
       const visible = statColumns(s.width).filter((c) => s.width >= c.from);
       const sizes = sizeColumns(s.width - 4, visible);
@@ -97,9 +101,11 @@ export function requests(s: Screen, pos: RequestsState): View {
     },
     key(name) {
       switch (name) {
-        case "left": case "right": case "r":
-          pos.period = (pos.period + (name === "left" ? 3 : 1)) % periods.length;
+        case "left": case "h": case "right": case "l": case "r": {
+          const step = name === "left" || name === "h" ? -1 : 1;
+          pos.period = (pos.period + step + periods.length) % periods.length;
           pos.model = undefined; reset(); break;
+        }
         case "m": {
           const choices = [undefined, ...models];
           pos.model = choices[(choices.indexOf(pos.model) + 1) % choices.length];

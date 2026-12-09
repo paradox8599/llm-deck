@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { startMock } from "../src/collectors/mock";
@@ -6,7 +6,10 @@ import { RequestStore } from "../src/store/db";
 import { TimeSeries } from "../src/store/timeseries";
 import type { Snapshot } from "../src/types";
 import { mountUI } from "../src/ui/app";
+import { BrailleChart } from "../src/ui/components/braille-chart";
 import { palette } from "../src/ui/theme";
+
+afterEach(() => setSystemTime());
 
 const plotTitles = [
   ["Decode 速度", "MTP 接受率", "GPU 核心 / 带宽"],
@@ -30,7 +33,7 @@ async function open(width: number, height: number) {
     async close() { await stop(); db.close(); } };
 }
 
-for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 16], [120, 40, 5], [74, 28, 3]]) {
+for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 15], [120, 40, 5], [80, 24, 3], [74, 28, 3]]) {
   test(`${width}×${height}: requests fill the panel and selection is limited to its ${capacity} rows`, async () => {
     const { term, db, rows, close } = await open(width, height);
     try {
@@ -232,3 +235,70 @@ test("a short wide terminal can scroll to all nine charts while keeping requests
     expect(moved.slice(recent)).toEqual(initial.slice(recent));
   } finally { await close(); }
 });
+
+test("the chart time bar highlights the window and follows h/l and the arrows immediately", async () => {
+  const now = new Date(2026, 0, 2, 13, 4, 56, 789);
+  setSystemTime(now);
+  const { term, rows, close } = await open(175, 55);
+  const updates = spyOn(BrailleChart.prototype, "update");
+  try {
+    const barIndex = rows().findIndex(line => line.startsWith("┌─ Decode 速度")) - 1;
+    const bar = () => rows()[barIndex]!;
+    const step = async (key: "left" | "right" | "h" | "l" | "r", duration: number) => {
+      updates.mockClear();
+      if (key === "left" || key === "right") term.mockInput.pressArrow(key);
+      else term.mockInput.pressKey(key);
+      await term.flush();
+      const charts = updates.mock.calls.slice(-9);
+      expect(charts).toHaveLength(9);
+      for (const [, from, to] of charts) {
+        expect([from, to]).toEqual([now.getTime() - duration, now.getTime()]);
+      }
+      return bar();
+    };
+
+    expect(bar()).toMatch(/^ 实时走势  15s 【1m】 5m 15m 1h 6h 24h\s+13:03:56 — 13:04:56 · 左旧右新\s*$/);
+    const spans = term.captureSpans().lines[barIndex]!.spans;
+    expect(spans.find(span => span.text.includes("【1m】"))?.fg.equals(parseColor(palette.amber))).toBe(true);
+    expect(spans.find(span => span.text.includes("15s"))?.fg.equals(parseColor(palette.muted))).toBe(true);
+    const shorter = await step("h", 15_000);
+    expect(shorter).toMatch(/【15s】 1m.+13:04:41 — 13:04:56/);
+    const initial = await step("l", 60_000);
+    expect(initial).toMatch(/【1m】.+13:03:56 — 13:04:56/);
+    expect(await step("left", 15_000)).toBe(shorter);
+    expect(await step("right", 60_000)).toBe(initial);
+    expect(await step("r", 300_000)).toMatch(/【5m】.+12:59:56 — 13:04:56/);
+  } finally { updates.mockRestore(); await close(); }
+});
+
+for (const width of [80, 56]) {
+  test(`${width}×24: the chart time bar fits cross-midnight ranges and keeps recent requests in place`, async () => {
+    setSystemTime(new Date(2026, 0, 1, 0, 0, 35));
+    const { term, rows, close } = await open(width, 24);
+    try {
+      const recent = rows().findIndex(line => line.includes("最近请求"));
+      const bottom = rows().slice(recent);
+      const chartStart = () => rows().findIndex(line => line.startsWith("┌─ Decode 速度"));
+      for (let i = 0; i < 5 && chartStart() < 1; i++) {
+        term.mockInput.pressKey("\x1b[6~");
+        await term.flush();
+      }
+      expect(chartStart()).toBeGreaterThan(0);
+      const bar = () => rows()[chartStart() - 1]!;
+      expect(bar().trimStart()).toMatch(width === 80 ? /^实时走势.+【1m】/ : /^近 1m\s/);
+      expect(bar().trimEnd()).toEndWith("12-31 23:59 — 01-01 00:00");
+      expect(Bun.stringWidth(bar().trimEnd())).toBe(width - 1);
+
+      term.mockInput.pressKey("h");
+      await term.flush();
+      expect(bar().trimEnd()).toEndWith("00:00:20 — 00:00:35");
+      term.mockInput.pressKey("h");
+      await term.flush();
+      expect(bar().trimStart()).toMatch(width === 80 ? /^实时走势.+【24h】/ : /^近 24h\s/);
+      expect(bar().trimEnd()).toEndWith("12-31 00:00 — 01-01 00:00");
+      expect(Bun.stringWidth(bar().trimEnd())).toBe(width - 1);
+      expect(rows()[recent]).toBe(bottom[0]);
+      expect(rows().slice(recent + 2)).toEqual(bottom.slice(2));
+    } finally { await close(); }
+  });
+}

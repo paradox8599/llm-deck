@@ -4,7 +4,7 @@ import type { Metric, Point, Snapshot } from "../types";
 export const WINDOWS = ["15s", "1m", "5m", "15m", "1h", "6h", "24h"] as const;
 export type WindowName = (typeof WINDOWS)[number];
 
-const WINDOW_MS: Record<WindowName, number> = {
+export const WINDOW_MS: Readonly<Record<WindowName, number>> = {
   "15s": 15_000,
   "1m": 60_000,
   "5m": 300_000,

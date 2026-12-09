@@ -171,3 +171,40 @@ test("Tab2 drops detail columns on a narrow terminal and paginates", async () =>
     expect(frame).toContain("选中 1 / 3");
   } finally { await stop(); db.close(); }
 });
+
+test("Tab2 h/l match the arrows, wrapping periods and resetting the model and selection", async () => {
+  const { term, db, stop } = await setup(80, 24, 20);
+  try {
+    const state = () => term.captureCharFrame().split("\n")
+      .filter(line => line.includes("模型:") || line.includes("选中")).map(line => line.trim());
+    const footer = term.captureCharFrame().trimEnd().split("\n").at(-1)!;
+    expect(footer).toContain("h/l 时段 j/k 选择");
+    expect(footer).toEndWith("Enter 详情");
+    const fromFilteredSession = async (key: "left" | "right" | "h" | "l") => {
+      term.mockInput.pressKey("2");
+      term.mockInput.pressKey("m");
+      term.mockInput.pressKey("j");
+      await term.flush();
+      const [period, selection] = state();
+      expect(period).toBe("【本次】  今日  7天  全部    模型: alpha");
+      expect(selection).toContain("选中 2 / 3");
+      if (key === "left" || key === "right") term.mockInput.pressArrow(key);
+      else term.mockInput.pressKey(key);
+      await term.flush();
+      const result = state();
+      if (key === "left" || key === "h") term.mockInput.pressKey("r");
+      else term.mockInput.pressArrow("left");
+      await term.flush();
+      return result;
+    };
+    const all = await fromFilteredSession("h");
+    expect(all[0]).toBe("本次  今日  7天  【全部】    模型: 全部");
+    expect(all[1]).toContain("选中 1 / 20");
+    expect(await fromFilteredSession("left")).toEqual(all);
+
+    const today = await fromFilteredSession("l");
+    expect(today[0]).toBe("本次  【今日】  7天  全部    模型: 全部");
+    expect(today[1]).toContain("选中 0 / 0");
+    expect(await fromFilteredSession("right")).toEqual(today);
+  } finally { await stop(); db.close(); }
+});
