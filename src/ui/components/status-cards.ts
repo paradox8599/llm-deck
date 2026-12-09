@@ -175,7 +175,7 @@ function hostLines(s: Snapshot, w: number): Line[] {
   ];
 }
 
-export function statusCards(s: Screen, widths: number[]) {
+export function statusCards(s: Screen, widths: { inference: number; gpu: number; host: number }) {
   function card(title: string, width: number, height: number, render: (w: number, stats: SessionStats) => Line[]) {
     const root = panel(s, title, { width, height });
     const nodes = Array.from({ length: height - 2 }, () => text(s, root));
@@ -185,14 +185,14 @@ export function statusCards(s: Screen, widths: number[]) {
       });
     } };
   }
-  const gpu = card("GPU 状态", widths[0], 17, w => gpuLines(s.state, w));
-  const engine = card("推理实时引擎", widths[1], 10, w => engineLines(s.state, w));
-  const session = card("本次会话统计", widths[1], 6, (w, stats) => sessionLines(s.state, w, stats));
-  const host = card("主机与服务", widths[2], 17, w => hostLines(s.state, w));
-  const middle = box(s, { width: widths[1], height: 17, gap: 1, flexShrink: 0 });
-  middle.add(engine.root);
-  middle.add(session.root);
-  return { columns: [gpu.root, middle, host.root], update(stats: SessionStats) {
-    for (const section of [gpu, engine, session, host]) section.update(stats);
+  const engine = card("推理实时引擎", widths.inference, 10, w => engineLines(s.state, w));
+  const session = card("本次会话统计", widths.inference, 6, (w, stats) => sessionLines(s.state, w, stats));
+  const gpu = card("GPU 状态", widths.gpu, 17, w => gpuLines(s.state, w));
+  const host = card("主机与服务", widths.host, 17, w => hostLines(s.state, w));
+  const inference = box(s, { width: widths.inference, height: 17, gap: 1, flexShrink: 0 });
+  inference.add(engine.root);
+  inference.add(session.root);
+  return { columns: [inference, gpu.root, host.root], update(stats: SessionStats) {
+    for (const section of [engine, session, gpu, host]) section.update(stats);
   } };
 }

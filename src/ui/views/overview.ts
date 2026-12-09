@@ -48,9 +48,10 @@ export function overview(s: Screen, pos: OverviewState): View {
 
   const top = box(s, { flexDirection: wide ? "row" : "column", width: s.width, height: topHeight, gap, flexShrink: 0 });
   content.add(top);
-  const available = s.width - 2;
-  const left = Math.round(available * 0.31), middle = Math.round(available * 0.43);
-  const cards = statusCards(s, wide ? [left, middle, available - left - middle] : [s.width, s.width, s.width]);
+  const available = s.width - 2 * gap;
+  const inference = wide ? Math.round(available * 0.43) : s.width;
+  const gpu = wide ? Math.round(available * 0.31) : s.width;
+  const cards = statusCards(s, { inference, gpu, host: wide ? available - inference - gpu : s.width });
   for (const column of cards.columns) top.add(column);
 
   const band = box(s, { width: s.width, flexShrink: 0 });

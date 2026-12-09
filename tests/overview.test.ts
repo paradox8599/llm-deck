@@ -76,20 +76,25 @@ for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 16], [120, 40, 
   });
 }
 
-for (const [width, height] of [[175, 55], [120, 40], [115, 55]]) {
-  test(`${width}×${height}: cards share a right edge and IDLE keeps resident KV visible`, async () => {
+for (const [width, height, columnWidths] of [
+  [175, 55, [74, 54, 45]], [120, 40, [51, 37, 30]], [115, 55, [49, 35, 29]],
+] as const) {
+  test(`${width}×${height}: status columns keep their order and widths, and IDLE keeps resident KV visible`, async () => {
     const { state, term, rows, close } = await open(width, height);
     try {
-      const lines = rows(), top = lines.findIndex(row => row.includes("GPU 状态"));
+      const lines = rows(), top = lines.findIndex(row => row.startsWith("┌─ 推理实时引擎"));
       const cards = lines.slice(top, top + 17);
-      expect(cards[0]).toMatch(/GPU 状态.+┐ ┌.+推理实时引擎.+┐ ┌.+主机与服务/);
-      expect(cards[11]).toContain("本次会话统计");
-      expect(cells(cards[12]!)[1]).toMatch(/^ 请求 \d+ {2}Done \d+ {2}Err \d+ {2}Stop \d+ {2}Trunc \d+ {2,}$/);
+      expect(cards[0]).toMatch(/^┌─ 推理实时引擎.+┐ ┌─ GPU 状态.+┐ ┌─ 主机与服务.+┐$/);
+      const headers = Array.from(cards[0]!.matchAll(/┌[^┐]*┐/g), ([header]) => Bun.stringWidth(header));
+      expect(headers).toEqual([...columnWidths]);
+      expect(cards[11]).toMatch(/^┌─ 本次会话统计.+┐ │/);
+      expect(cells(cards[12]!)[0]).toMatch(/^│ 请求 \d+ {2}Done \d+ {2}Err \d+ {2}Stop \d+ {2}Trunc \d+ {2,}$/);
       expect(cards[16]!.split("┘ └")).toHaveLength(3);
+      expect(cards.every(row => Bun.stringWidth(row) === width)).toBe(true);
       expect(cards.join("\n")).not.toMatch(/…|\[object Object\]/);
       expect(cards.join("\n")).not.toContain("运行模式");
 
-      const gpu = cards.map(cells).map(row => row[0]!);
+      const gpu = cards.map(cells).map(row => row[1]!);
       const host = cards.map(cells).map(row => row[2] ?? "");
       expect(rightEdge(gpu[4]!)).toBe(rightEdge(gpu[5]!)); // VRAM bar and its remaining value
       const hostValueEnd = (line: string) => rightEdge(line.replace(/│$/, ""));
@@ -98,8 +103,8 @@ for (const [width, height] of [[175, 55], [120, 40], [115, 55]]) {
       expect(host[5]).toMatch(/合计能耗 +1\.42 Wh │$/);
       expect(host[14]).toContain("模拟数据源");
       expect(host[15]).toMatch(/未托管 · (本地)?模拟/);
-      const engine = cards.slice(6, 9).map(row => cells(row)[1]!);
-      const session = cards.slice(13, 16).map(row => cells(row)[1]!);
+      const engine = cards.slice(6, 9).map(row => cells(row)[0]!);
+      const session = cards.slice(13, 16).map(row => cells(row)[0]!);
       const positions = [...engine, ...session].map(line => line.split(" │ ").map(rightEdge));
       expect(positions.every(([a, b]) => a === positions[0]![0] && b === positions[0]![1])).toBe(true);
       expect(engine.join("\n")).toMatch(/Prefill.+│ 槽位[\s\S]+Decode.+│ 排队[\s\S]+MTP.+│ 上下文/);
@@ -119,20 +124,38 @@ for (const [width, height] of [[175, 55], [120, 40], [115, 55]]) {
       expect(idle[top + 1]).toContain("IDLE");
       expect(idle[top + 5]).toMatch(/合计能耗 +— │$/);
       for (let i = top + 2; i <= top + 4; i++) {
-        const active = cells(lines[i]!)[1]!.match(/[━┄]+/)![0];
-        const inactive = cells(idle[i]!)[1]!;
+        const active = cells(lines[i]!)[0]!.match(/[━┄]+/)![0];
+        const inactive = cells(idle[i]!)[0]!;
         expect(inactive).toMatch(/┄+\s+— \/ — tok\s*$/);
         expect(inactive).toContain("┄".repeat(active.length));
         expect(idleSpans[i]!.spans.find(span => span.text.includes("— / — tok"))?.fg.equals(parseColor(palette.muted))).toBe(true);
       }
-      expect(cells(idle[top + 5]!)[1]).toMatch(/KV 驻留 ━.+\d+ \/ 131072 tok\s*$/);
+      expect(cells(idle[top + 5]!)[0]).toMatch(/KV 驻留 ━.+\d+ \/ 131072 tok\s*$/);
       state.engine.online = false;
       term.mockInput.pressArrow("left");
       await term.flush();
-      expect(cells(rows()[top + 5]!)[1]).toMatch(/KV 驻留 ┄+\s+— \/ — tok\s*$/);
+      expect(cells(rows()[top + 5]!)[0]).toMatch(/KV 驻留 ┄+\s+— \/ — tok\s*$/);
     } finally { await close(); }
   });
 }
+
+test("narrow status cards stack inference, session, GPU and host in order", async () => {
+  const width = 74;
+  const { rows, close } = await open(width, 66);
+  try {
+    const lines = rows(), top = lines.findIndex(row => row.startsWith("┌─ 推理实时引擎"));
+    expect(top).toBeGreaterThanOrEqual(0);
+    for (const [offset, title, height] of [
+      [0, "推理实时引擎", 10], [11, "本次会话统计", 6], [18, "GPU 状态", 17], [36, "主机与服务", 17],
+    ] as const) {
+      const card = lines.slice(top + offset, top + offset + height);
+      expect(card[0]?.startsWith(`┌─ ${title} `)).toBe(true);
+      expect(card[height - 1]).toMatch(/^└─+┘$/);
+      expect(card.every(row => Bun.stringWidth(row) === width)).toBe(true);
+      expect(card.join("\n")).not.toContain("…");
+    }
+  } finally { await close(); }
+});
 
 test("session counters narrow their gaps before abbreviating labels", async () => {
   const { db, term, rows, close } = await open(115, 55);
@@ -141,7 +164,7 @@ test("session counters narrow their gaps before abbreviating labels", async () =
     db.sessionStats = () => stats;
     const summary = () => {
       const lines = rows(), start = lines.findIndex(line => line.includes("本次会话统计"));
-      return cells(lines[start + 1]!)[1]!.trim();
+      return cells(lines[start + 1]!)[0]!.slice(1).trim();
     };
     Object.assign(stats, { count: 15_000, done: 11_000, error: 2_000, stopped: 2, trunc: 0 });
     term.mockInput.pressArrow("right");
@@ -167,7 +190,7 @@ for (const width of [175, 115]) {
         const frame = rows();
         const row = frame.findIndex(line => line.includes("推理实时引擎")) + 1;
         expect(Bun.stringWidth(frame[row]!)).toBe(width);
-        expect(cells(frame[row]!)[1]).toContain(phase.toUpperCase());
+        expect(cells(frame[row]!)[0]).toContain(phase.toUpperCase());
         const badge = term.captureSpans().lines[row]!.spans.find(span => span.text.includes(phase.toUpperCase()));
         expect(badge?.bg.equals(parseColor(color))).toBe(true);
       }
