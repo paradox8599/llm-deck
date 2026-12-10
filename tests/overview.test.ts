@@ -6,7 +6,7 @@ import { RequestStore } from "../src/store/db";
 import { TimeSeries } from "../src/store/timeseries";
 import type { Snapshot } from "../src/types";
 import { mountUI } from "../src/ui/app";
-import { BrailleChart } from "../src/ui/components/braille-chart";
+import { BrailleChart, type ChartMarker } from "../src/ui/components/braille-chart";
 import { palette } from "../src/ui/theme";
 
 afterEach(() => setSystemTime());
@@ -19,12 +19,12 @@ const plotTitles = [
 const cells = (line: string) => line.split("│ │");
 const rightEdge = (cell: string) => Bun.stringWidth(cell.trimEnd());
 
-async function open(width: number, height: number) {
+async function open(width: number, height: number, mock = true) {
   const term = await createTestRenderer({ width, height, kittyKeyboard: true });
   const state: Snapshot = { started: Date.now() - 360_000, service: "", gpu: {}, host: {},
     engine: { online: false, cache: [] }, processes: [], logs: [] };
   const db = new RequestStore(":memory:", state.started), series = new TimeSeries();
-  startMock(state, p => series.add(p), r => db.put(r), () => {})();
+  if (mock) startMock(state, p => series.add(p), r => db.put(r), () => {})();
   state.host.wh = 0.19;
   state.gpu.wh = 1.23;
   const stop = await mountUI(term.renderer, { state, db, series, exportCsv: () => "" }, error => { throw error; });
@@ -262,6 +262,46 @@ test("a short wide terminal can scroll to all nine charts while keeping requests
     expect(moved.slice(0, recent).join("\n")).toContain("RAM / Swap");
     expect(moved.slice(recent)).toEqual(initial.slice(recent));
   } finally { await close(); }
+});
+
+test("all nine charts follow request selection and redraw markers as the window changes", async () => {
+  const now = new Date(2026, 0, 2, 13, 4, 56, 789).getTime();
+  setSystemTime(now);
+  const { term, db, rows, close } = await open(175, 55, false);
+  const updates = spyOn(BrailleChart.prototype, "update");
+  try {
+    const top = rows().findIndex(line => line.startsWith("┌─ Decode 速度")) + 2;
+    const arrow = () => cells(rows()[top]!)[0]!;
+    const step = async (key: "j" | "k" | "up" | "down" | "h" | "l", marker?: ChartMarker) => {
+      updates.mockClear();
+      if (key === "up" || key === "down") term.mockInput.pressArrow(key);
+      else term.mockInput.pressKey(key);
+      await term.flush();
+      const charts = updates.mock.calls.slice(-9);
+      expect(charts).toHaveLength(9);
+      for (const [, , , , actual] of charts) expect(actual).toEqual(marker);
+      return arrow();
+    };
+    const empty = await step("k");
+    expect(empty).not.toMatch(/[\u2801-\u28ff]/);
+
+    const recent = now - 4_000, unknown = now - 22_000, zero = now - 33_000;
+    db.put({ id: "recent", model: "test", status: "Done", ended: recent, durationMs: 8_000 });
+    db.put({ id: "unknown", model: "test", status: "Done", ended: unknown });
+    db.put({ id: "zero", model: "test", status: "Done", ended: zero, durationMs: 0 });
+    const first = { start: recent - 8_000, end: recent };
+    const second = { start: unknown, end: unknown };
+    const firstFrame = await step("k", first);
+    expect(firstFrame).toMatch(/[\u2801-\u28ff]/);
+    const secondFrame = await step("j", second);
+    expect(secondFrame).toMatch(/[\u2801-\u28ff]/);
+    expect(secondFrame).not.toBe(firstFrame);
+    expect(await step("h", second)).toBe(empty);
+    expect(await step("l", second)).toBe(secondFrame);
+    expect(await step("down", { start: zero, end: zero })).not.toBe(secondFrame);
+    expect(await step("up", second)).toBe(secondFrame);
+    expect(await step("k", first)).toBe(firstFrame);
+  } finally { updates.mockRestore(); await close(); }
 });
 
 test("the chart time bar highlights the window and follows h/l and the arrows immediately", async () => {

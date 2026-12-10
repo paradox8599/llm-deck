@@ -1,7 +1,7 @@
 import { ScrollBoxRenderable, StyledText, fg } from "@opentui/core";
 import { WINDOWS, WINDOW_MS, type WindowName } from "../../store/timeseries";
 import type { Metric, RequestRow } from "../../types";
-import { BrailleChart } from "../components/braille-chart";
+import { BrailleChart, type ChartMarker } from "../components/braille-chart";
 import { WIDE_HEADER } from "../components/header";
 import { recentRequests } from "../components/recent-requests";
 import { statusCards } from "../components/status-cards";
@@ -116,9 +116,16 @@ export function overview(s: Screen, pos: OverviewState): View {
       const { gpu, host } = s.state;
       const limits = { watts: gpu.limitW, ramGiB: host.totalMiB == null ? undefined : host.totalMiB / 1024,
         swapGiB: host.swapTotalMiB == null ? undefined : host.swapTotalMiB / 1024 };
-      for (const chart of charts) chart.update(points, from, to, limits);
       rows = s.db.list("all", undefined, recent.capacity);
       select(pos.selected);
+      const row = rows[pos.selected];
+      let marker: ChartMarker | undefined;
+      if (row) {
+        const end = row.ended;
+        const dur = row.durationMs != null && row.durationMs > 0 ? row.durationMs : 0;
+        marker = { start: end - dur, end };
+      }
+      for (const chart of charts) chart.update(points, from, to, limits, marker);
       recent.update(rows, pos.selected, padDisplayEnd(
         `最新 ${rows.length} / 共 ${s.db.count()} 条    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, s.width - 4));
     },

@@ -8,6 +8,11 @@ import type { Point } from "../src/types";
 const BRAILLE = /[\u2801-\u28ff]/;
 const now = 10_000_000;
 
+function brailleCells(line: string) {
+  return [...line].flatMap((char, column) =>
+    BRAILLE.test(char) ? [[column, char.charCodeAt(0) - 0x2800]] : []);
+}
+
 function sample(): Point[] {
   const points: Point[] = [];
   for (let i = 0; i <= 40; i++) {
@@ -72,6 +77,71 @@ describe("scaleFor", () => {
 });
 
 describe("BrailleChart", () => {
+  test("draws separate arrow pairs at the four-pixel threshold and merges closer endpoints at their midpoint", async () => {
+    const setup = await createTestRenderer({ width: 12, height: 5 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 12, 5, "gpu");
+      setup.renderer.root.add(chart);
+      // With the two gutters, the plot has 20 pixels and maps 0..19 directly.
+      chart.update([], 0, 19, {}, { start: 4, end: 8 });
+      await setup.renderOnce();
+      const plot = () => setup.captureCharFrame().split("\n").slice(1, 5).map(brailleCells);
+      expect(plot()).toEqual([
+        [[2, 0x08], [3, 0x0b], [4, 0x08], [5, 0x0b]], [], [],
+        [[2, 0x80], [3, 0xc4], [4, 0x80], [5, 0xc4]],
+      ]);
+
+      chart.update([], 0, 19, {}, { start: 4, end: 7 }); // midpoint rounds from 5.5 to x=6
+      await setup.renderOnce();
+      expect(plot()).toEqual([[[3, 0x08], [4, 0x0b]], [], [], [[3, 0x80], [4, 0xc4]]]);
+
+      chart.update([], 0, 19, {}, { start: 4, end: 4 });
+      await setup.renderOnce();
+      expect(plot()).toEqual([[[2, 0x08], [3, 0x0b]], [], [], [[2, 0x80], [3, 0xc4]]]);
+    } finally { await setup.dispose(); }
+  });
+
+  test("plots only visible endpoints and clips arrows at the inclusive window edges", async () => {
+    const setup = await createTestRenderer({ width: 12, height: 5 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 12, 5, "gpu");
+      setup.renderer.root.add(chart);
+      const plot = () => setup.captureCharFrame().split("\n").slice(1, 5).map(brailleCells);
+      chart.update([], 0, 19, {}, { start: -5, end: 0 });
+      await setup.renderOnce();
+      expect(plot()).toEqual([[[1, 0x0b]], [], [], [[1, 0xc4]]]);
+
+      chart.update([], 0, 19, {}, { start: 19, end: 24 });
+      await setup.renderOnce();
+      expect(plot()).toEqual([[[10, 0x19]], [], [], [[10, 0xe0]]]);
+
+      for (const marker of [{ start: -5, end: -1 }, { start: -5, end: 24 }]) {
+        chart.update([], 0, 19, {}, marker);
+        await setup.renderOnce();
+        expect(plot()).toEqual([[], [], [], []]);
+      }
+    } finally { await setup.dispose(); }
+  });
+
+  test("keeps both series' dots in a highlighted marker cell and clears the marker when omitted", async () => {
+    const setup = await createTestRenderer({ width: 12, height: 5 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 12, 5, "gpu", "bandwidth");
+      setup.renderer.root.add(chart);
+      const points = [{ at: 4, gpu: 87 }, { at: 5, bandwidth: 80 }];
+      chart.update(points, 0, 19, {}, { start: 4, end: 4 });
+      await setup.renderOnce();
+      const top = () => setup.captureCharFrame().split("\n")[1]!;
+      expect(brailleCells(top())).toEqual([[2, 0x08], [3, 0x8f]]);
+      const highlight = setup.captureSpans().lines[1]!.spans.find(span => span.text.includes("\u288f"));
+      expect(highlight?.fg.equals(parseColor(palette.text))).toBe(true);
+
+      chart.update(points, 0, 19);
+      await setup.renderOnce();
+      expect(brailleCells(top())).toEqual([[3, 0x84]]);
+    } finally { await setup.dispose(); }
+  });
+
   test("encodes isolated opposite corners into Unicode's asymmetric dot bits", async () => {
     const setup = await createTestRenderer({ width: 1, height: 1 });
     try {
@@ -324,5 +394,20 @@ describe("BrailleChart", () => {
     } finally {
       await setup.dispose();
     }
+  });
+
+  test("retains the marker and remaps its pixels on resize", async () => {
+    const setup = await createTestRenderer({ width: 12, height: 5 });
+    try {
+      const chart = new BrailleChart(setup.renderer, 12, 5, "gpu");
+      setup.renderer.root.add(chart);
+      chart.update([], 0, 19, {}, { start: 19, end: 19 });
+      await setup.renderOnce();
+      const top = () => brailleCells(setup.captureCharFrame().split("\n")[1]!);
+      expect(top()).toEqual([[10, 0x19]]);
+      chart.width = 8;
+      await setup.renderOnce();
+      expect(top()).toEqual([[6, 0x19]]);
+    } finally { await setup.dispose(); }
   });
 });

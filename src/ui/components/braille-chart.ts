@@ -59,6 +59,12 @@ const CAPACITY: ReadonlySet<Metric> = new Set(["watts", "vramGiB", "ramGiB", "sw
 /** Physical hardware ceilings supplied by the caller, e.g. `{ watts: 450 }`. */
 export type ChartLimits = Partial<Record<Metric, number>>;
 
+/** Selected request boundaries in Unix milliseconds. */
+export interface ChartMarker {
+  start: number;
+  end: number;
+}
+
 export interface Scale {
   lo: number;
   hi: number;
@@ -161,6 +167,7 @@ export class BrailleChart extends FrameBufferRenderable {
   private from = 0;
   private to = 1;
   private limits: ChartLimits = {};
+  private marker?: ChartMarker;
   private ready = false;
 
   private readonly colors: Record<
@@ -189,13 +196,14 @@ export class BrailleChart extends FrameBufferRenderable {
     this.render();
   }
 
-  update(points: Point[], from: number, to: number, limits: ChartLimits = {}): void {
+  update(points: Point[], from: number, to: number, limits: ChartLimits = {}, marker?: ChartMarker): void {
     // A stable chronological order is required for line segments and for
     // "current" (last visible sample).
     this.points = [...points].sort((a, b) => a.at - b.at);
     this.from = from;
     this.to = to > from ? to : from + 1;
     this.limits = limits;
+    this.marker = marker;
     this.render();
     this.requestRender();
   }
@@ -267,26 +275,31 @@ export class BrailleChart extends FrameBufferRenderable {
     }
     const plotLeft = left + axisA;
     const plotWidth = contentWidth - axisA - axisB;
-    if (plotWidth < 1) return;
+    if (plotWidth < 1 || plotRows < 1) return;
 
     this.drawGrid(fb, plotLeft, plotWidth, top, tickRows);
 
     const cells = plotWidth * plotRows;
     const bitsA = new Uint8Array(cells);
     const bitsB = new Uint8Array(cells);
+    const bitsM = new Uint8Array(cells);
     this.plotSeries(bitsA, this.points, this.metricA, scaleA, plotWidth, plotRows);
     if (metricB !== undefined && scaleB !== undefined) {
       this.plotSeries(bitsB, this.points, metricB, scaleB, plotWidth, plotRows);
     }
+    if (this.marker) this.plotMarker(bitsM, this.marker, plotWidth, plotRows);
 
     for (let cy = 0; cy < plotRows; cy++) {
       for (let cx = 0; cx < plotWidth; cx++) {
         const i = cy * plotWidth + cx;
         const a = bitsA[i]!;
         const b = bitsB[i]!;
-        if (a === 0 && b === 0) continue;
-        const color = a !== 0 && b !== 0 ? this.colors.text : a !== 0 ? this.colors.amber : this.colors.cyan;
-        const char = String.fromCharCode(0x2800 | (a | b));
+        const m = bitsM[i]!;
+        const bits = a | b | m;
+        if (bits === 0) continue;
+        const color = m !== 0 || (a !== 0 && b !== 0)
+          ? this.colors.text : a !== 0 ? this.colors.amber : this.colors.cyan;
+        const char = String.fromCharCode(0x2800 | bits);
         fb.setCell(plotLeft + cx, top + cy, char, color, this.colors.bg);
       }
     }
@@ -327,7 +340,6 @@ export class BrailleChart extends FrameBufferRenderable {
     if (scale.count === 0) return;
     const pixelsW = width * 2;
     const pixelsH = plotRows * 4;
-    const span = this.to - this.from;
     let previous: { x: number; y: number } | undefined;
 
     for (const point of points) {
@@ -342,14 +354,40 @@ export class BrailleChart extends FrameBufferRenderable {
         previous = undefined;
         continue;
       }
-      const x = Math.round(((point.at - this.from) / span) * (pixelsW - 1));
+      const x = this.timeX(point.at, pixelsW);
       const ratio = (value - scale.lo) / (scale.hi - scale.lo);
       const y = Math.round((1 - ratio) * (pixelsH - 1));
-      const current = { x: clamp(x, 0, pixelsW - 1), y: clamp(y, 0, pixelsH - 1) };
+      const current = { x, y: clamp(y, 0, pixelsH - 1) };
       if (previous) this.line(bits, width, plotRows, previous, current);
       else this.dot(bits, width, plotRows, current.x, current.y);
       previous = current;
     }
+  }
+
+  private plotMarker(bits: Uint8Array, marker: ChartMarker, width: number, plotRows: number): void {
+    const pixelsW = width * 2;
+    const pixelsH = plotRows * 4;
+    const visibleX = (at: number) =>
+      at >= this.from && at <= this.to ? this.timeX(at, pixelsW) : undefined;
+    const xStart = visibleX(marker.start);
+    const xEnd = visibleX(marker.end);
+    // Leave at least one blank pixel between the three-dot arrowheads.
+    const positions = xStart !== undefined && xEnd !== undefined && Math.abs(xEnd - xStart) < 4
+      ? [Math.round((xStart + xEnd) / 2)] : [xStart, xEnd];
+    for (const x of positions) {
+      if (x === undefined) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        this.dot(bits, width, plotRows, x + dx, 0);
+        this.dot(bits, width, plotRows, x + dx, pixelsH - 1);
+      }
+      this.dot(bits, width, plotRows, x, 1);
+      this.dot(bits, width, plotRows, x, pixelsH - 2);
+    }
+  }
+
+  private timeX(at: number, pixelsW: number): number {
+    const span = this.to - this.from;
+    return clamp(Math.round(((at - this.from) / span) * (pixelsW - 1)), 0, pixelsW - 1);
   }
 
   private line(
