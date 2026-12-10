@@ -411,8 +411,15 @@ export class RequestStore {
 
   close(): void {
     if (this.closed) return;
+    // `close()` alone releases the connection with `sqlite3_close_v2`, which
+    // keeps the database file open until every prepared statement created on
+    // this connection (the cached insert here, plus the Reconciler's own
+    // statements) is finalized or garbage collected. On Windows that leaves
+    // the file locked after close (EBUSY when the caller removes it), so
+    // finalize all outstanding statements and release the handle immediately
+    // with `sqlite3_close`.
+    this.db.close(true);
     this.closed = true;
-    this.db.close();
   }
 
   private periodStart(period: Period, now: number = Date.now()): number | null {

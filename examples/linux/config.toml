@@ -1,4 +1,4 @@
-[server]
+[llama_swap]
 binary = "llama-swap"
 config = "./llama-swap.yaml"
 # config_dir = "./models.d"

@@ -1,4 +1,12 @@
 """Run with python3 tests/smoke-pty.py [path-to-bun] from the project root."""
+import sys
+
+# This harness drives a real POSIX pty and process group. On Windows the imports
+# below (pty/fcntl/termios) do not exist, so report a clean skip instead.
+if sys.platform == "win32":
+    print("SKIP tests/smoke-pty.py: requires a POSIX pty", file=sys.stderr)
+    sys.exit(0)
+
 import errno
 import fcntl
 import os
@@ -8,7 +16,6 @@ import select
 import signal
 import struct
 import subprocess
-import sys
 import termios
 import time
 

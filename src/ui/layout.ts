@@ -27,7 +27,7 @@ export function text(s: Screen, parent: BoxRenderable, height = 1, color: string
 }
 export const fmt = (n: number | null | undefined, digits = 0) => n == null ? "—" : n.toFixed(digits);
 export const rate = (n: number | null | undefined) => n == null ? "—" : `${fmt(n * 100)}%`;
-export const gib = (mib?: number) => fmt(mib == null ? undefined : mib / 1024, 1);
+export const gib = (mib?: number | null) => fmt(mib == null ? undefined : mib / 1024, 1);
 export const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Gpu, GpuProcess, Host } from "../src/types";
 import {
@@ -34,24 +34,29 @@ const GPU_ROW_UNAVAILABLE =
   "NVIDIA A100-SXM4-80GB, [N/A], [N/A], 0, 81920, 34, [N/A], [N/A], 400.00, 1410, 1215, [N/A], [N/A], [N/A], [N/A], [N/A]";
 
 /**
- * Minimal stand-in for `nvidia-smi`: records each invocation (pid + argv) to
+ * Minimal stand-in for `nvidia-smi`, written in JavaScript so the same fixture
+ * runs on Linux, macOS and Windows (WSL is not required). It is launched as
+ * `[process.execPath, script]`. It records each invocation (pid + argv) to
  * argv.log, answers the one-shot compute-apps query, and for the persistent
  * `-lms` stream emits two full frames before idling until it is killed.
  */
-const FAKE_NVIDIA_SMI = `#!/bin/sh
-DIR="$(dirname "$0")"
-printf '%s %s\\n' "$$" "$*" >> "$DIR/argv.log"
-case " $* " in
-  *" --query-compute-apps="*)
-    printf '%s\\n' "12345, python3, 15234"
-    exit 0
-    ;;
-esac
-printf '%s\\n' "NVIDIA GeForce RTX 4090, 80, 40, 1000, 24564, 60, 50, 300.00, 450.00, 2500, 10500, 4, 16, 4, 16, 0x0000000000000000"
-sleep 0.05
-printf '%s\\n' "NVIDIA GeForce RTX 4090, 81, 41, 1100, 24564, 61, 51, 301.00, 450.00, 2510, 10500, 4, 16, 4, 16, 0x0000000000000004"
-while :; do sleep 0.1; done
-`;
+const FAKE_NVIDIA_SMI_JS = [
+  'const fs = require("node:fs");',
+  'const path = require("node:path");',
+  'const dir = path.dirname(__filename);',
+  'const args = process.argv.slice(2);',
+  'fs.appendFileSync(path.join(dir, "argv.log"), process.pid + " " + args.join(" ") + "\\n");',
+  'if (args.join(" ").includes("--query-compute-apps=")) {',
+  '  process.stdout.write("12345, python3, 15234\\n");',
+  '  process.exit(0);',
+  '}',
+  'process.stdout.write("NVIDIA GeForce RTX 4090, 80, 40, 1000, 24564, 60, 50, 300.00, 450.00, 2500, 10500, 4, 16, 4, 16, 0x0000000000000000\\n");',
+  'setTimeout(() => {',
+  '  process.stdout.write("NVIDIA GeForce RTX 4090, 81, 41, 1100, 24564, 61, 51, 301.00, 450.00, 2510, 10500, 4, 16, 4, 16, 0x0000000000000004\\n");',
+  '}, 50);',
+  'setInterval(() => {}, 1000);',
+  "",
+].join("\n");
 
 describe("gpu stream framing", () => {
   it("reassembles frames split at arbitrary chunk boundaries", () => {
@@ -130,12 +135,17 @@ describe("gpu process leaderboard", () => {
     const rows = parseGpuProcesses(text);
     expect(rows.map((row: GpuProcess) => row.pid)).toEqual([12345, 678, 999]);
     expect(rows[0]).toEqual({ pid: 12345, name: "python3", mib: 15234 });
-    expect(rows[1]).toEqual({ pid: 678, name: "/usr/bin/python3", mib: 2048 });
+    expect(rows[1]).toEqual({ pid: 678, name: "python3", mib: 2048 });
     expect(rows[2]).toEqual({ pid: 999, name: "llama-server" });
   });
 
   it("returns an empty leaderboard when no compute process is listed", () => {
     expect(parseGpuProcesses("")).toEqual([]);
+  });
+
+  it("shows the image basename when WDDM reports a path but no per-process memory", () => {
+    const rows = parseGpuProcesses("4321, C:\\Program Files\\Python312\\python.exe, [N/A]\r\n42, N/A, [N/A]\r\n");
+    expect(rows).toEqual([{ pid: 4321, name: "python.exe" }, { pid: 42, name: "pid 42" }]);
   });
 });
 
@@ -315,10 +325,10 @@ describe("gpu streaming lifecycle", () => {
   it("runs a single persistent -lms 500 child and stops both processes cleanly", async () => {
     await mkdir(join(process.cwd(), ".local"), { recursive: true });
     const dir = await mkdtemp(join(process.cwd(), ".local", "gpu-fake-"));
-    const script = join(dir, "nvidia-smi");
+    // .cjs keeps `require`/`__filename` available even though package.json is type=module.
+    const script = join(dir, "nvidia-smi.cjs");
     const argvLog = join(dir, "argv.log");
-    await writeFile(script, FAKE_NVIDIA_SMI, { mode: 0o755 });
-    await chmod(script, 0o755);
+    await writeFile(script, FAKE_NVIDIA_SMI_JS);
 
     const samples: Gpu[] = [];
     const processBatches: GpuProcess[][] = [];
@@ -342,7 +352,7 @@ describe("gpu streaming lifecycle", () => {
         resolveProcess();
       },
       (line) => logs.push(line),
-      { command: script },
+      { command: [process.execPath, script] },
     );
 
     try {

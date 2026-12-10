@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RequestStore } from "../src/store/db";
 
-test("--plain persists a request first reported during shutdown", async () => {
+// This fixture uses /bin/sh and POSIX kill(SIGINT). A Windows console Ctrl+C
+// is a console event; killing a child by PID does not exercise that interaction.
+const testPosix = process.platform === "win32" ? test.skip : test;
+
+testPosix("--plain persists a request first reported during shutdown", async () => {
   const tmp = join(import.meta.dir, "../.local/tmp");
   mkdirSync(tmp, { recursive: true });
   const dir = mkdtempSync(join(tmp, "plain-"));

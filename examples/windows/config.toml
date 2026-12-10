@@ -1,0 +1,22 @@
+[llama_swap]
+binary = 'C:\inference\bin\llama-swap.exe'
+cwd = 'C:\inference'
+config = 'C:\inference\llama-swap.yaml'
+listen = '127.0.0.1:8080'
+
+# Optional: copy exactly these files to a fresh run directory before launch.
+# [llama_swap.fragments]
+# '01-common.yaml' = 'C:\inference\presets\common.yaml'
+# 'chat.yaml' = 'C:\inference\models\chat.swap.yaml'
+
+# [workers.env]
+# MODELS_LLAMA_EXE = 'C:\inference\bin\llama-server.exe'
+
+[tunnel]
+enabled = false
+binary = 'cloudflared.exe'
+# args = ['tunnel', '--loglevel', 'info', 'run', '--token-file', 'C:\inference\secrets\tunnel.token']
+
+[storage]
+data_dir = './var/data'
+log_dir = './var/log'

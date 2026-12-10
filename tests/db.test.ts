@@ -37,6 +37,24 @@ describe("RequestStore", () => {
     expect(db.query("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
   });
 
+  test("close releases the database file so it can be deleted immediately", () => {
+    const dir = mkdtempSync(join(TMP_ROOT, "db-close-"));
+    const path = join(dir, "deck.sqlite");
+    const store = new RequestStore(path, 0);
+    try {
+      // Exercise the cached insert statement before closing.
+      store.put(row({ id: "r1", model: "m", ended: 10, status: "Done" }));
+      store.close();
+      store.close(); // idempotent
+      // No `force`: a statement still holding the file must surface as EBUSY
+      // (Windows) instead of being hidden by a retry.
+      rmSync(dir, { recursive: true });
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("put deduplicates by request id and keeps the first row", () => {
     const { store } = newStore();
     store.put(row({ id: "r1", model: "m", ended: 10, status: "Done", input: 7 }));

@@ -33,9 +33,20 @@ export interface Host {
   cpu?: number; mhz?: number; watts?: number; totalMiB?: number;
   /** CPU package energy accumulated in this session, in Wh. */
   wh?: number;
-  availableMiB?: number; swapUsedMiB?: number; swapTotalMiB?: number; lockedMiB?: number;
-  /** 1/5/15-minute run-queue averages from /proc/loadavg. */
-  loadavg?: [number, number, number];
+  availableMiB?: number; swapUsedMiB?: number; swapTotalMiB?: number;
+  /** Mlocked memory; null on platforms without it. */
+  lockedMiB?: number | null;
+  /** 1/5/15-minute run-queue averages from /proc/loadavg; null where unsupported. */
+  loadavg?: [number, number, number] | null;
+  /** Explicit state.host aliases; the UI keeps using the fields above. */
+  cpuPct?: number;
+  cpuMHz?: number;
+  cpuWatts?: number;
+  cpuEnergyWh?: number;
+  availMiB?: number;
+  usedMiB?: number;
+  /** Run-queue averages under the state.host name; null where unsupported. */
+  load?: [number, number, number] | null;
 }
 export interface GpuProcess { pid: number; name: string; mib?: number; gpu?: number }
 export interface Engine {

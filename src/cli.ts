@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { version } from "../package.json";
+import { platform } from "./platform";
 import { loadConfig } from "./config";
 import { RequestStore } from "./store/db";
 import { pointFromSnapshot, TimeSeries } from "./store/timeseries";
@@ -30,6 +31,11 @@ const help = `LLM Deck ${version} · 本地推理控制台
 全屏: 1/2/3 切页，Enter 详情，Esc 返回，q 或 Ctrl-C 退出。`;
 
 async function main() {
+  const restore = platform.initConsole();
+  try { await run(); } finally { restore(); }
+}
+
+async function run() {
   const { values: args } = parseArgs({ args: Bun.argv.slice(2), options: {
     help: { type: "boolean", short: "h" }, version: { type: "boolean" },
     mock: { type: "boolean" }, plain: { type: "boolean" }, attach: { type: "boolean" },
@@ -66,7 +72,13 @@ async function main() {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, quit);
   try {
-    if (!args.mock) runLog = new RunLog(config.logDir, !!args.plain);
+    if (!args.mock) {
+      if (!attach && Object.keys(config.fragments).length) {
+        mkdirSync(config.logDir, { recursive: true });
+        config.runDir = mkdtempSync(join(config.logDir, "run-"));
+      }
+      runLog = new RunLog(config.runDir ?? config.logDir, !!args.plain);
+    }
     const tail = runLog?.tail ?? new LogTail();
     const state: Snapshot = { started, service: attach ? "附着监控" : "启动中", gpu: {}, host: {},
       listen: args.mock ? undefined : config.listen,

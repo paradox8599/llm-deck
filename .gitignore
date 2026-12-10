@@ -2,6 +2,7 @@ node_modules/
 .local/
 var/
 config.toml
+!examples/**/config.toml
 *.sqlite*
 *.sqlite3
 *.log

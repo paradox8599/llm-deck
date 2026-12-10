@@ -1,4 +1,6 @@
 import type { ReadableSubprocess } from "bun";
+import { win32 } from "node:path";
+import { platform } from "../platform";
 import type { Gpu, GpuProcess } from "../types";
 
 /** nvidia-smi's own sampling loop cadence; one long-lived child, never re-spawned per frame. */
@@ -47,8 +49,12 @@ export const THROTTLE_LIMIT_MASK =
   0x80; // hw_power_brake_slowdown
 
 export interface GpuOptions {
-  /** Executable to run; `nvidia-smi` unless overridden (tests inject a fake). */
-  command?: string;
+  /**
+   * Executable to run; `nvidia-smi` unless overridden. An array is the executable
+   * plus fixed leading arguments (e.g. `[runtime, script]`), which lets tests use
+   * one portable fixture on every platform instead of a POSIX shell script.
+   */
+  command?: string | readonly string[];
   /** Cadence of the separate process leaderboard query. */
   processIntervalMs?: number;
 }
@@ -162,7 +168,9 @@ export function parseGpuProcesses(text: string): GpuProcess[] {
     const parts = trimmed.split(",").map((part) => part.trim());
     const pid = parseNumber(parts[0]);
     if (pid === undefined || !Number.isInteger(pid)) continue;
-    const name = parts.slice(1, -1).join(", ").trim() || `pid ${pid}`;
+    // win32.basename recognizes both separators, including WDDM's absolute image paths.
+    const path = parts.slice(1, -1).join(", ").trim().replace(/^"(.*)"$/, "$1");
+    const name = path && !NOT_AVAILABLE.test(path) ? win32.basename(path) : `pid ${pid}`;
     const row: GpuProcess = { pid, name };
     const mib = parseNumber(parts[parts.length - 1]);
     if (mib !== undefined) row.mib = mib;
@@ -306,10 +314,11 @@ export function startGpu(
   log: (s: string) => void,
   options: GpuOptions = {},
 ): () => Promise<void> {
-  const command = options.command ?? "nvidia-smi";
+  const command = options.command ?? platform.resolveBinary(process.cwd(), "nvidia-smi");
+  const base = typeof command === "string" ? [command] : [...command];
   const processIntervalMs = options.processIntervalMs ?? GPU_PROCESS_INTERVAL_MS;
   const sampleArgs = [
-    command,
+    ...base,
     "-i",
     "0",
     "-lms",
@@ -318,7 +327,7 @@ export function startGpu(
     "--format=csv,noheader,nounits",
   ];
   const processArgs = [
-    command,
+    ...base,
     "-i",
     "0",
     "--query-compute-apps=pid,process_name,used_memory",

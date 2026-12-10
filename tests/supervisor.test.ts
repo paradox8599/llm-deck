@@ -4,12 +4,20 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { LogTail, Supervisor, workerGroups } from "../src/supervisor";
 
-test("tunnel state follows individual connections; tunnel failure leaves the server managed", async () => {
+// These cases write `#!/bin/sh` fixtures and drive the POSIX process-group /
+// SIGTERM path. Windows process-tree behaviour is covered by its own suite.
+const testPosix = process.platform === "win32" ? test.skip : test;
+
+testPosix("tunnel state follows individual connections; tunnel failure leaves the server managed", async () => {
   const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data: [] }) });
-  const config = loadConfig(undefined, `127.0.0.1:${api.port}`);
   const root = join(import.meta.dir, "../.local/tmp");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "tunnel-"));
+  // An explicit, empty config keeps this test off the deployment machine's real
+  // ./config.toml (which may carry fragments/cwd/env) and its defaults.
+  const configFile = join(dir, "deck.toml");
+  writeFileSync(configFile, "");
+  const config = loadConfig(configFile, `127.0.0.1:${api.port}`);
   config.binary = join(dir, "server");
   writeFileSync(config.binary, "#!/bin/sh\nexec sleep 90\n", { mode: 0o700 });
   config.tunnel = { enabled: true, binary: join(dir, "connector"), args: ["run", "--token-file", "/unused"] };
@@ -46,6 +54,7 @@ exit 23
   }
 });
 
+// Pure parser: exercises the Linux stat format on every platform, no signals.
 test("Linux shutdown includes nested worker groups and excludes other sessions", () => {
   const groups = workerGroups(new Set([100]), [
     "305 (nested (worker)) S 300 305 300", "300 (new session) S 200 300 300",
@@ -64,7 +73,7 @@ test("log snapshots stay chronological when the ring wraps", () => {
   expect(log.snapshot()).toEqual([...paused.slice(1), "240"]);
 });
 
-test("managed children receive argv; final poll precedes process-group cleanup", async () => {
+testPosix("managed children receive argv; final poll precedes process-group cleanup", async () => {
   const root = join(import.meta.dir, "../.local/tmp");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "supervisor-"));
