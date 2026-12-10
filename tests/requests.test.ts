@@ -179,7 +179,7 @@ test("Tab2 h/l match the arrows, wrapping periods and resetting the model and se
       .filter(line => line.includes("模型:") || line.includes("选中")).map(line => line.trim());
     const footer = term.captureCharFrame().trimEnd().split("\n").at(-1)!;
     expect(footer).toContain("h/l 时段 j/k 选择");
-    expect(footer).toEndWith("Enter 详情");
+    expect(footer).toContain("Enter 详情");
     const fromFilteredSession = async (key: "left" | "right" | "h" | "l") => {
       term.mockInput.pressKey("2");
       term.mockInput.pressKey("m");

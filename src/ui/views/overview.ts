@@ -106,7 +106,7 @@ export function overview(s: Screen, pos: OverviewState): View {
   let rows: RequestRow[] = [];
   const select = (index: number) => { pos.selected = Math.max(0, Math.min(index, rows.length - 1)); };
   return {
-    root, hints: `h/l/r 时间窗  j/k 选择  Enter 详情  ${needsScroll ? "PgUp/Dn 图区  " : ""}2 全部`,
+    root, hints: `h/l/r 时间窗  j/k 选择  Enter 详情${needsScroll ? "  PgUp/Dn 图区" : ""}`,
     refresh() {
       const stats = s.db.sessionStats();
       cards.update(stats);

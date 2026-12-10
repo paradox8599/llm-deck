@@ -1,4 +1,4 @@
-import { createCliRenderer, type BoxRenderable, type CliRenderer, type KeyEvent } from "@opentui/core";
+import { createCliRenderer, fg, StyledText, type BoxRenderable, type CliRenderer, type KeyEvent } from "@opentui/core";
 import { box, text, type Screen, type View } from "./layout";
 import { overview, type OverviewState } from "./views/overview";
 import { requests, type RequestsState } from "./views/requests";
@@ -54,7 +54,11 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   function refresh() {
     if (modal || !view) return;
     head.update(tab);
-    footer.content = Date.now() < noticeUntil ? ` ${notice}` : ` q 退出   ${view.hints}`;
+    footer.content = Date.now() < noticeUntil ? ` ${notice}` : new StyledText([
+      fg(p.muted)(" 1-3 切页  q 退出"),
+      fg(p.rule)("  │  "),
+      fg(p.amber)(view.hints),
+    ]);
     view.refresh();
   }
   const safeRefresh = () => { try { refresh(); } catch (error) { exit(error); } };
