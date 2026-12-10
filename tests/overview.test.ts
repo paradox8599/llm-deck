@@ -142,6 +142,34 @@ for (const [width, height, columnWidths] of [
   });
 }
 
+test("GPU throttle status colors actual limits and board limits separately", async () => {
+  const { state, term, rows, close } = await open(175, 55);
+  try {
+    const row = rows().findIndex(line => line.includes("限频状态"));
+    expect(row).toBeGreaterThanOrEqual(0);
+    for (const [mask, readout, color] of [
+      ["0x0000", "正常 (0x0000)", palette.text],
+      ["0x0001", "空闲 (0x0001)", palette.text],
+      ["0x0002", "应用时钟 (0x0002)", palette.text],
+      ["0x0010", "同步加速 (0x0010)", palette.text],
+      ["0x0100", "显示时钟 (0x0100)", palette.text],
+      ["0x0400", "可靠性限制 (0x0400)", palette.text],
+      ["0x0200", "板级限制 (0x0200)", palette.amber],
+      ["0x0004", "功率墙 (0x0004)", palette.error],
+      ["0x0604", "功率墙+板级限制+可靠性限制 (0x0604)", palette.error],
+      ["0x0800", "未知标志 (0x0800)", palette.text],
+      ["0x100000200", "板级限制+未知标志 (0x100000200)", palette.amber],
+      ["0x0200oops", "未知标志 (0x0200oops)", palette.text],
+    ] as const) {
+      state.gpu.throttleMask = mask;
+      term.mockInput.pressArrow("right");
+      await term.flush();
+      const value = term.captureSpans().lines[row]!.spans.find(span => span.text.includes(readout));
+      expect(value?.fg.equals(parseColor(color))).toBe(true);
+    }
+  } finally { await close(); }
+});
+
 test("narrow status cards stack inference, session, GPU and host in order", async () => {
   const width = 74;
   const { rows, close } = await open(width, 66);

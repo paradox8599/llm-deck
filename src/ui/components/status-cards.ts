@@ -1,4 +1,5 @@
 import { bg, bold, fg, t, StyledText } from "@opentui/core";
+import { parseThrottleMask, THROTTLE_BOARD_LIMIT, THROTTLE_KNOWN_MASK, THROTTLE_LIMIT_MASK, THROTTLE_RELIABILITY } from "../../collectors/gpu";
 import type { SessionStats } from "../../store/db";
 import type { Snapshot } from "../../types";
 import { box, fmt, gib, padDisplayEnd, padDisplayStart, panel, rate, text, type Screen } from "../layout";
@@ -38,22 +39,28 @@ function grid(width: number, k1: string, a: string, k2: string, b: string) {
 const reasons: [number, string][] = [
   [1, "空闲"], [2, "应用时钟"], [4, "功率墙"], [8, "硬件降频"], [16, "同步加速"],
   [32, "软件温控"], [64, "硬件温控"], [128, "外部电源制动"], [256, "显示时钟"],
+  [THROTTLE_BOARD_LIMIT, "板级限制"], [THROTTLE_RELIABILITY, "可靠性限制"],
 ];
-function throttle(raw: string | undefined, width: number) {
+function throttle(raw: string | undefined, mask: number | undefined, width: number) {
   if (!raw) return "未上报";
-  const mask = Number(raw);
-  const hex = Number.isSafeInteger(mask) ? `0x${mask.toString(16).padStart(4, "0")}` : raw;
+  if (mask === undefined) return `未知标志 (${raw})`;
+  const hex = `0x${mask.toString(16).padStart(4, "0")}`;
   if (mask === 0) return `正常 (${hex})`;
   const labels = reasons.filter(([bit]) => mask & bit).map(([, label]) => label);
-  if (!labels.length || mask > 511) labels.push("未知标志");
+  const hasUnknown = (mask & THROTTLE_KNOWN_MASK) !== mask;
+  if (hasUnknown) labels.push("未知标志");
   const full = `${labels.join("+")} (${hex})`;
-  return Bun.stringWidth(full) <= width ? full : `受限 (${hex})`;
+  return Bun.stringWidth(full) <= width ? full : `${hasUnknown ? "未知标志" : "受限"} (${hex})`;
 }
 
 function gpuLines({ gpu: g }: Snapshot, w: number): Line[] {
   const kv = (key: string, value: string, color?: typeof cyan) => keyValue(w, key, value, color);
   const bar = (label: string, value: string, ratio?: number, color = cyan) =>
     meter(w, 8, 16, label, value, ratio, color);
+  const mask = parseThrottleMask(g.throttleMask);
+  const flags = mask ?? 0;
+  const throttleColor = (flags & THROTTLE_LIMIT_MASK) !== 0 ? fg(p.error)
+    : (flags & THROTTLE_BOARD_LIMIT) !== 0 ? amber : undefined;
   return [
     t`${bold(padDisplayEnd(g.name ?? "未检测到 NVIDIA GPU", w))}`,
     bar("核心利用", `${fmt(g.util)}%`, fraction(g.util, 100), amber),
@@ -66,7 +73,7 @@ function gpuLines({ gpu: g }: Snapshot, w: number): Line[] {
     kv("累计能耗", energy(g.wh)), "",
     kv("核心 / 显存", `${fmt(g.coreMHz)} / ${fmt(g.memMHz)} MHz`),
     kv("PCIe 链路", g.pcie ?? "—"),
-    kv("限频状态", throttle(g.throttleMask, w - 9), Number(g.throttleMask) > 1 ? fg(p.error) : undefined),
+    kv("限频状态", throttle(g.throttleMask, mask, w - 9), throttleColor),
     kv("撞墙占比", `${fmt(g.limitedPct, 1)}%`),
   ];
 }

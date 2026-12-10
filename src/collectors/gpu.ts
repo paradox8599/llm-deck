@@ -39,6 +39,9 @@ export const THROTTLE_GPU_IDLE = 0x1;
 export const THROTTLE_APPS_CLOCKS = 0x2;
 export const THROTTLE_SYNC_BOOST = 0x10;
 export const THROTTLE_DISPLAY_CLOCKS = 0x100;
+export const THROTTLE_BOARD_LIMIT = 0x200;
+export const THROTTLE_RELIABILITY = 0x400;
+export const THROTTLE_KNOWN_MASK = 0x7ff;
 
 /** Reasons that really clamp the GPU. `limitedPct` counts samples matching this mask. */
 export const THROTTLE_LIMIT_MASK =
@@ -74,9 +77,9 @@ export function parseNumber(raw: string | undefined): number | undefined {
 export function parseThrottleMask(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const value = raw.trim();
-  if (value === "" || NOT_AVAILABLE.test(value)) return undefined;
+  if (!/^(?:0x)?[0-9a-f]+$/i.test(value)) return undefined;
   const n = Number.parseInt(value, 16);
-  return Number.isFinite(n) ? n : undefined;
+  return Number.isSafeInteger(n) ? n : undefined;
 }
 
 function isLimited(mask: number | undefined): boolean | undefined {

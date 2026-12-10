@@ -175,6 +175,13 @@ describe("gpu session accumulator", () => {
     expect(third.limitedPct).toBe(50);
     expect(third.wh).toBeCloseTo((250 * 1_000 + 300 * 1_000) / 3_600_000, 3);
   });
+
+  it("counts power capping but excludes board and reliability flags from limited samples", () => {
+    const acc = createGpuAccumulator();
+    expect(acc.update({ throttleMask: "0x0200" }, 1_000).limitedPct).toBe(0);
+    expect(acc.update({ throttleMask: "0x0400" }, 2_000).limitedPct).toBe(0);
+    expect(acc.update({ throttleMask: "0x0004" }, 3_000).limitedPct).toBe(33.3);
+  });
 });
 
 const MEMINFO = [
