@@ -11,7 +11,7 @@ import type { RequestRow } from "../types";
 type Sources = Pick<Screen, "state" | "db" | "series" | "exportCsv">;
 export async function startUI(sources: Sources, exit: (error?: unknown) => void) {
   const renderer = await createCliRenderer({ screenMode: "alternate-screen", exitOnCtrlC: false, exitSignals: [],
-    backgroundColor: p.bg, consoleMode: "disabled", targetFps: 10, maxFps: 20, useMouse: true });
+    backgroundColor: p.bg, consoleMode: "disabled", targetFps: 60, maxFps: 60, useMouse: true });
   return mountUI(renderer, sources, exit);
 }
 
@@ -40,6 +40,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   const sys: SystemState = { offset: 0 };
   let view: View | undefined;
   function rebuild() {
+    view?.destroy?.();
     view?.root.destroyRecursively();
     s.width = Math.max(renderer.width, 1);
     head.update(tab);
@@ -77,7 +78,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   }
   const resize = () => { try { rebuild(); refresh(); } catch (error) { exit(error); } };
   try { rebuild(); refresh(); }
-  catch (error) { renderer.destroy(); await renderer.closed; throw error; }
+  catch (error) { view?.destroy?.(); renderer.destroy(); await renderer.closed; throw error; }
   renderer.keyInput.on("keypress", key);
   renderer.on("resize", resize);
   const timer = setInterval(safeRefresh, 500);
@@ -85,6 +86,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
     clearInterval(timer);
     renderer.keyInput.off("keypress", key);
     renderer.off("resize", resize);
+    view?.destroy?.();
     renderer.destroy();
     await renderer.closed;
   };

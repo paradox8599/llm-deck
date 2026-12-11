@@ -3,11 +3,15 @@ import { parseThrottleMask, THROTTLE_BOARD_LIMIT, THROTTLE_KNOWN_MASK, THROTTLE_
 import type { SessionStats } from "../../store/db";
 import type { Snapshot } from "../../types";
 import { box, fmt, gib, padDisplayEnd, padDisplayStart, panel, rate, text, type Screen } from "../layout";
+import { ANIMATION_FRAME_MS, NumberAnimator } from "../number-animator";
 import { palette as p } from "../theme";
 
 type Line = string | StyledText;
+type MeterRatio = (key: string, ratio?: number) => number | undefined;
+const blocks = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"] as const;
 const amber = fg(p.amber), cyan = fg(p.cyan), muted = fg(p.muted), track = fg(p.rule), bright = fg(p.text);
-const fraction = (n?: number, total?: number) => n != null && total != null && total > 0 ? n / total : undefined;
+const fraction = (n?: number, total?: number) => n != null && total != null && total > 0
+  ? Math.max(0, Math.min(1, n / total)) : undefined;
 const diff = (a?: number, b?: number) => a != null && b != null ? a - b : undefined;
 const seconds = (ms?: number | null) => ms == null ? "—" : `${fmt(ms / 1000, 2)}s`;
 const energy = (wh?: number) => wh == null ? "—" : `${fmt(wh, 2)} Wh`;
@@ -24,9 +28,13 @@ function meter(width: number, labelWidth: number, readoutWidth: number, label: s
   const labelCells = Math.min(labelWidth, Math.max(0, width - 3));
   const readoutCells = Math.max(0, Math.min(Math.max(readoutWidth, Bun.stringWidth(value)), width - labelCells - 2));
   const extent = Math.max(0, width - labelCells - readoutCells - 2);
-  const fill = Math.round(extent * Math.max(0, Math.min(1, ratio ?? 0)));
+  const steps = Math.round(extent * 8 * Math.max(0, Math.min(1, ratio ?? 0)));
+  const full = Math.floor(steps / 8);
+  const remainder = steps % 8;
+  const filled = blocks[8].repeat(full) + blocks[remainder]!;
+  const empty = "┄".repeat(Math.max(0, extent - filled.length));
   const readout = ratio === undefined ? muted : color;
-  return t`${muted(padDisplayEnd(label, labelCells))} ${color("━".repeat(fill))}${track("┄".repeat(extent - fill))} ${readout(padDisplayStart(value, readoutCells))}`;
+  return t`${muted(padDisplayEnd(label, labelCells))} ${color(filled)}${track(empty)} ${readout(padDisplayStart(value, readoutCells))}`;
 }
 
 function grid(width: number, k1: string, a: string, k2: string, b: string) {
@@ -53,23 +61,23 @@ function throttle(raw: string | undefined, mask: number | undefined, width: numb
   return Bun.stringWidth(full) <= width ? full : `${hasUnknown ? "未知标志" : "受限"} (${hex})`;
 }
 
-function gpuLines({ gpu: g }: Snapshot, w: number): Line[] {
+function gpuLines({ gpu: g }: Snapshot, w: number, animate: MeterRatio): Line[] {
   const kv = (key: string, value: string, color?: typeof cyan) => keyValue(w, key, value, color);
-  const bar = (label: string, value: string, ratio?: number, color = cyan) =>
-    meter(w, 8, 16, label, value, ratio, color);
+  const bar = (key: string, label: string, value: string, ratio?: number, color = cyan) =>
+    meter(w, 8, 16, label, value, animate(key, ratio), color);
   const mask = parseThrottleMask(g.throttleMask);
   const flags = mask ?? 0;
   const throttleColor = (flags & THROTTLE_LIMIT_MASK) !== 0 ? fg(p.error)
     : (flags & THROTTLE_BOARD_LIMIT) !== 0 ? amber : undefined;
   return [
     t`${bold(padDisplayEnd(g.name ?? "未检测到 NVIDIA GPU", w))}`,
-    bar("核心利用", `${fmt(g.util)}%`, fraction(g.util, 100), amber),
-    bar("显存带宽", `${fmt(g.bandwidth)}%`, fraction(g.bandwidth, 100)),
-    bar("VRAM", `${gib(g.usedMiB)} / ${gib(g.totalMiB)} GiB`, fraction(g.usedMiB, g.totalMiB)),
+    bar("gpu.util", "核心利用", `${fmt(g.util)}%`, fraction(g.util, 100), amber),
+    bar("gpu.bandwidth", "显存带宽", `${fmt(g.bandwidth)}%`, fraction(g.bandwidth, 100)),
+    bar("gpu.vram", "VRAM", `${gib(g.usedMiB)} / ${gib(g.totalMiB)} GiB`, fraction(g.usedMiB, g.totalMiB)),
     kv("显存剩余", `${gib(diff(g.totalMiB, g.usedMiB))} GiB`), "",
-    bar("温度", `${fmt(g.temp)}°C`, fraction(g.temp, 95), amber),
+    bar("gpu.temp", "温度", `${fmt(g.temp)}°C`, fraction(g.temp, 95), amber),
     kv("峰值 / 风扇", `${fmt(g.peakTemp)}°C / ${fmt(g.fan)}%`),
-    bar("功耗", `${fmt(g.watts)} / ${fmt(g.limitW)} W`, fraction(g.watts, g.limitW), amber),
+    bar("gpu.watts", "功耗", `${fmt(g.watts)} / ${fmt(g.limitW)} W`, fraction(g.watts, g.limitW), amber),
     kv("累计能耗", energy(g.wh)), "",
     kv("核心 / 显存", `${fmt(g.coreMHz)} / ${fmt(g.memMHz)} MHz`),
     kv("PCIe 链路", g.pcie ?? "—"),
@@ -78,7 +86,7 @@ function gpuLines({ gpu: g }: Snapshot, w: number): Line[] {
   ];
 }
 
-function engineLines({ engine: e, service }: Snapshot, w: number): Line[] {
+function engineLines({ engine: e, service }: Snapshot, w: number, animate: MeterRatio): Line[] {
   const v = e.task ?? {};
   const reported = e.phase?.toUpperCase();
   const phase = reported === "STARTING" || (!reported && service === "启动中") ? "LOADING"
@@ -103,17 +111,20 @@ function engineLines({ engine: e, service }: Snapshot, w: number): Line[] {
   const badgeWidth = room - modelWidth;
   const badge = badgeWidth > 2 ? ` ${padDisplayEnd(phase, badgeWidth - 2)} ` : padDisplayEnd(phase, badgeWidth);
   const headline = t`${bold(padDisplayEnd(model, modelWidth))}${muted(meta)}${bold(bg(color)(fg(p.bg)(badge)))}${time}`;
-  const bar = (key: string, done?: number, total?: number, color = cyan, active = !idle) =>
-    meter(w, 7, compact ? 18 : 21, key, active ? `${fmt(done)} / ${fmt(total)} tok` : "— / — tok",
-      active ? fraction(done, total) : undefined, color);
+  const bar = (key: string, label: string, done?: number, total?: number, color = cyan, active = !idle) => {
+    return meter(w, 7, compact ? 18 : 21, label, active ? `${fmt(done)} / ${fmt(total)} tok` : "— / — tok",
+      animate(key, active ? fraction(done, total) : undefined), color);
+  };
   const row = (k1: string, a: string, k2: string, b: string) => grid(w, k1, a, k2, b);
   const mtp = rate(idle ? undefined : e.mtp);
+  const resident = v.kvUsed == null && v.kvResident != null && v.kvResident > 0;
+  if (resident) animate("engine.kv", undefined);
   return [
-    headline, bar("Input", v.prefilled, v.input, amber), bar("Cached", v.cached, v.input),
-    bar("Output", v.output, v.outputLimit, amber),
-    v.kvUsed == null && v.kvResident != null && v.kvResident > 0
+    headline, bar("engine.input", "Input", v.prefilled, v.input, amber), bar("engine.cached", "Cached", v.cached, v.input),
+    bar("engine.output", "Output", v.output, v.outputLimit, amber),
+    resident
       ? keyValue(w, "KV 驻留", `${fmt(v.kvResident)} 位置/层`)
-      : bar("KV 驻留", v.kvUsed, v.kvTotal, cyan, e.online && v.kvUsed != null && v.kvTotal != null),
+      : bar("engine.kv", "KV 驻留", v.kvUsed, v.kvTotal, cyan, e.online && v.kvUsed != null && v.kvTotal != null),
     row("Prefill", `${fmt(e.prefill, 1)} t/s`, "槽位", `${fmt(v.slots)} / ${fmt(v.slotsTotal)}`),
     row("Decode", `${fmt(e.decode, 1)} t/s`, "排队", fmt(v.queued)),
     row("MTP", compact || idle ? mtp : `${mtp} · ${fmt(v.accepted)}/${fmt(v.drafted)}`, "上下文", `${fmt(v.context)} tok`),
@@ -158,24 +169,24 @@ function sessionLines(s: Snapshot, w: number, stats: SessionStats): Line[] {
   ];
 }
 
-function hostLines(s: Snapshot, w: number): Line[] {
+function hostLines(s: Snapshot, w: number, animate: MeterRatio): Line[] {
   const h = s.host, used = diff(h.totalMiB, h.availableMiB);
   const kv = (key: string, value: string) => keyValue(w, key, value);
-  const bar = (key: string, value: string, ratio?: number, color = cyan) =>
-    meter(w, 8, w < 32 ? 12 : 16, key, value, ratio, color);
+  const bar = (key: string, label: string, value: string, ratio?: number, color = cyan) =>
+    meter(w, 8, w < 32 ? 12 : 16, label, value, animate(key, ratio), color);
   const memory = (a?: number, b?: number) => `${gib(a)}${w < 32 ? "/" : " / "}${gib(b)} GiB`;
   const simulated = s.mode === "本地模拟";
   const status = [s.tunnel, s.service].filter(Boolean).join(" · ") || "—";
   const compactStatus = w < 29 && simulated ? `${s.tunnel ?? "—"} · 模拟` : status;
   const totalWh = s.gpu.wh == null || h.wh == null ? undefined : s.gpu.wh + h.wh;
   return [
-    bar("CPU", `${fmt(h.cpu)}%`, fraction(h.cpu, 100), amber),
+    bar("host.cpu", "CPU", `${fmt(h.cpu)}%`, fraction(h.cpu, 100), amber),
     kv("CPU 频率", `${fmt(h.mhz)} MHz`), kv("封装功耗", `${fmt(h.watts, 1)} W`),
     kv("CPU 能耗", energy(h.wh)), kv("合计能耗", energy(totalWh)),
     kv("系统负载", h.loadavg?.map(n => fmt(n, 2)).join(w < 32 ? "/" : " / ") ?? "—"), "",
-    bar("RAM", memory(used, h.totalMiB), fraction(used, h.totalMiB)),
+    bar("host.ram", "RAM", memory(used, h.totalMiB), fraction(used, h.totalMiB)),
     kv("可用内存", `${gib(h.availableMiB)} GiB`), kv("锁页内存", `${gib(h.lockedMiB)} GiB`),
-    bar("Swap", memory(h.swapUsedMiB, h.swapTotalMiB), fraction(h.swapUsedMiB, h.swapTotalMiB)), "",
+    bar("host.swap", "Swap", memory(h.swapUsedMiB, h.swapTotalMiB), fraction(h.swapUsedMiB, h.swapTotalMiB)), "",
     t`${muted("── 运行环境")}`,
     kv("服务监听", s.listen ?? (simulated ? "模拟数据源" : "—")),
     kv(w < 30 && !simulated ? "状态" : "隧道 / 状态", compactStatus),
@@ -183,23 +194,54 @@ function hostLines(s: Snapshot, w: number): Line[] {
 }
 
 export function statusCards(s: Screen, widths: { inference: number; gpu: number; host: number }) {
-  function card(title: string, width: number, height: number, render: (w: number, stats: SessionStats) => Line[]) {
+  function card<T>(title: string, width: number, height: number, render: (w: number, data: T) => Line[]) {
     const root = panel(s, title, { width, height });
     const nodes = Array.from({ length: height - 2 }, () => text(s, root));
-    return { root, update(stats: SessionStats) {
-      render(width - 4, stats).forEach((line, i) => {
+    return { root, update(data: T) {
+      render(width - 4, data).forEach((line, i) => {
         nodes[i].content = typeof line === "string" ? padDisplayEnd(line, width - 4) : line;
       });
     } };
   }
-  const engine = card("推理实时引擎", widths.inference, 10, w => engineLines(s.state, w));
-  const session = card("本次会话统计", widths.inference, 6, (w, stats) => sessionLines(s.state, w, stats));
-  const gpu = card("GPU 状态", widths.gpu, 17, w => gpuLines(s.state, w));
-  const host = card("主机与服务", widths.host, 17, w => hostLines(s.state, w));
+  const engine = card("推理实时引擎", widths.inference, 10, (w, animate: MeterRatio) => engineLines(s.state, w, animate));
+  const session = card("本次会话统计", widths.inference, 6, (w, stats: SessionStats) => sessionLines(s.state, w, stats));
+  const gpu = card("GPU 状态", widths.gpu, 17, (w, animate: MeterRatio) => gpuLines(s.state, w, animate));
+  const host = card("主机与服务", widths.host, 17, (w, animate: MeterRatio) => hostLines(s.state, w, animate));
   const inference = box(s, { width: widths.inference, height: 17, gap: 1, flexShrink: 0 });
   inference.add(engine.root);
   inference.add(session.root);
-  return { columns: [inference, gpu.root, host.root], update(stats: SessionStats) {
-    for (const section of [engine, session, gpu, host]) section.update(stats);
-  } };
+  const animator = new NumberAnimator();
+  const meterCards = [engine, gpu, host];
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let destroyed = false;
+  function drawMeters() {
+    const now = Date.now();
+    const animate: MeterRatio = (key, ratio) => animator.value(key, ratio, now);
+    for (const section of meterCards) section.update(animate);
+  }
+  function stopAnimation() {
+    if (timer === undefined) return;
+    clearInterval(timer);
+    timer = undefined;
+  }
+  function animateFrame() {
+    if (destroyed) return;
+    drawMeters();
+    if (!animator.active) stopAnimation();
+    s.renderer.requestRender();
+  }
+  return {
+    columns: [inference, gpu.root, host.root],
+    update(stats: SessionStats) {
+      if (destroyed) return;
+      drawMeters();
+      session.update(stats);
+      if (animator.active) timer ??= setInterval(animateFrame, ANIMATION_FRAME_MS);
+      else stopAnimation();
+    },
+    destroy() {
+      destroyed = true;
+      stopAnimation();
+    },
+  };
 }

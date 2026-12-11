@@ -107,6 +107,10 @@ export function overview(s: Screen, pos: OverviewState): View {
   const select = (index: number) => { pos.selected = Math.max(0, Math.min(index, rows.length - 1)); };
   return {
     root, hints: `h/l/r 时间窗  j/k 选择  Enter 详情${needsScroll ? "  PgUp/Dn 图区" : ""}`,
+    destroy() {
+      cards.destroy();
+      for (const chart of charts) chart.destroy();
+    },
     refresh() {
       const stats = s.db.sessionStats();
       cards.update(stats);

@@ -11,7 +11,7 @@ export interface Screen {
   notice(text: string): void;
   exportCsv(content: string): string;
 }
-export interface View { root: BoxRenderable; refresh(): void; key(name: string): void; hints: string }
+export interface View { root: BoxRenderable; refresh(): void; key(name: string): void; hints: string; destroy?: () => void }
 export function box(s: Screen, options: BoxOptions = {}) {
   return new BoxRenderable(s.renderer, { flexDirection: "column", overflow: "hidden", ...options });
 }

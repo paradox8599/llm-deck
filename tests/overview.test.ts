@@ -18,6 +18,7 @@ const plotTitles = [
 ];
 const cells = (line: string) => line.split("│ │");
 const rightEdge = (cell: string) => Bun.stringWidth(cell.trimEnd());
+const meterTrack = /[█▏▎▍▌▋▊▉┄]+/;
 
 async function open(width: number, height: number, mock = true) {
   const term = await createTestRenderer({ width, height, kittyKeyboard: true });
@@ -127,13 +128,13 @@ for (const [width, height, columnWidths] of [
       expect(idle[top + 1]).toContain("IDLE");
       expect(idle[top + 5]).toMatch(/合计能耗 +— │$/);
       for (let i = top + 2; i <= top + 4; i++) {
-        const active = cells(lines[i]!)[0]!.match(/[━┄]+/)![0];
+        const active = cells(lines[i]!)[0]!.match(meterTrack)![0];
         const inactive = cells(idle[i]!)[0]!;
         expect(inactive).toMatch(/┄+\s+— \/ — tok\s*$/);
         expect(inactive).toContain("┄".repeat(active.length));
         expect(idleSpans[i]!.spans.find(span => span.text.includes("— / — tok"))?.fg.equals(parseColor(palette.muted))).toBe(true);
       }
-      expect(cells(idle[top + 5]!)[0]).toMatch(/KV 驻留 ━.+\d+ \/ 131072 tok\s*$/);
+      expect(cells(idle[top + 5]!)[0]).toMatch(/KV 驻留 [█▏▎▍▌▋▊▉][█▏▎▍▌▋▊▉┄]*\s+\d+ \/ 131072 tok\s*$/);
       state.engine.online = false;
       term.mockInput.pressArrow("left");
       await term.flush();
@@ -141,6 +142,137 @@ for (const [width, height, columnWidths] of [
     } finally { await close(); }
   });
 }
+
+test("status meters show live readouts, ease fills in eighths, and release the frame timer", async () => {
+  const now = new Date(2026, 0, 2, 13, 4, 56).getTime();
+  setSystemTime(now);
+  const { state, term, rows, close } = await open(175, 55, false);
+  const charts = spyOn(BrailleChart.prototype, "update").mockImplementation(() => {});
+  const startInterval = spyOn(globalThis, "setInterval");
+  const stopInterval = spyOn(globalThis, "clearInterval");
+  const render = spyOn(term.renderer, "requestRender");
+  let closed = false;
+  try {
+    const top = rows().findIndex(row => row.startsWith("┌─ 推理实时引擎"));
+    const line = (column: number, offset: number) => rows()[top + offset]!.split(/[│┐┘] │/)[column]!;
+    const check = (column: number, offset: number, readout: string, ratio: number) => {
+      const row = line(column, offset);
+      const track = row?.match(meterTrack)?.[0];
+      if (!track) throw new Error(`Missing meter at column ${column}, row ${offset}: ${row}`);
+      expect(track).toMatch(/^█*[▏▎▍▌▋▊▉]?┄*$/);
+      const steps = [...track].reduce((sum, cell) => sum + "┄▏▎▍▌▋▊▉█".indexOf(cell), 0);
+      expect(steps).toBe(Math.round(Bun.stringWidth(track) * 8 * ratio));
+      const content = row.replace(/│$/, "");
+      expect(content.slice(content.indexOf(track) + track.length).trim()).toBe(readout);
+      expect(rightEdge(content)).toBe([72, 51, 42][column]!);
+      expect(Bun.stringWidth(rows()[top + offset]!)).toBe(175);
+      return track;
+    };
+    const refresh = async () => {
+      term.mockInput.pressArrow("right");
+      await term.flush();
+    };
+    const animation = () => {
+      const index = startInterval.mock.calls.findLastIndex(([, delay]) => delay === 1000 / 60);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return { frame: startInterval.mock.calls[index]![0], timer: startInterval.mock.results[index]!.value };
+    };
+    const task: NonNullable<Snapshot["engine"]["task"]> = {
+      prefilled: 50, input: 100, cached: 0, output: 0, outputLimit: 100, kvUsed: 0, kvTotal: 100,
+    };
+    state.engine = { online: true, phase: "DECODE", cache: [], task };
+    Object.assign(state.gpu, { util: 0, bandwidth: 0, usedMiB: 0, totalMiB: 8192, temp: 0, watts: 0, limitW: 200 });
+    Object.assign(state.host, { cpu: 0, availableMiB: 16384, totalMiB: 16384, swapUsedMiB: 0, swapTotalMiB: 8192 });
+    await refresh();
+    expect(startInterval.mock.calls.some(([, delay]) => delay === 1000 / 60)).toBe(false);
+    check(0, 2, "50 / 100 tok", 0.5);
+
+    Object.assign(task, { prefilled: 100, input: 400, cached: 100, output: 100, kvUsed: 100 });
+    Object.assign(state.gpu, { util: 100, bandwidth: 100, usedMiB: 8192, temp: 95, watts: 200 });
+    Object.assign(state.host, { cpu: 100, availableMiB: 0, swapUsedMiB: 8192 });
+    await refresh();
+    const { frame, timer } = animation();
+    const meters = [
+      [0, 3, "100 / 400 tok", 0.25],
+      [0, 4, "100 / 100 tok", 1], [0, 5, "100 / 100 tok", 1],
+      [1, 2, "100%", 1], [1, 3, "100%", 1], [1, 4, "8.0 / 8.0 GiB", 1],
+      [1, 7, "95°C", 1], [1, 9, "200 / 200 W", 1],
+      [2, 1, "100%", 1], [2, 8, "16.0 / 16.0 GiB", 1], [2, 11, "8.0 / 8.0 GiB", 1],
+    ] as const;
+    check(0, 2, "100 / 400 tok", 0.5);
+    for (const [column, offset, readout] of meters) check(column, offset, readout, 0);
+    for (const [elapsed, fill] of [
+      [1, "▎"], [2, "▌"], [3, "▊"], [5, "█▏"], [6, "█▍"], [7, "█▋"], [8, "█▉"],
+    ] as const) {
+      setSystemTime(now + elapsed);
+      frame();
+      await term.flush();
+      expect(line(1, 2).match(meterTrack)?.[0]).toBe(fill + "┄".repeat(24 - fill.length));
+    }
+    setSystemTime(now + 75);
+    frame();
+    await term.flush();
+    check(1, 2, "100%", 0.578125);
+    setSystemTime(now + 150);
+    frame();
+    await term.flush();
+    check(0, 2, "100 / 400 tok", 0.5 + (0.25 - 0.5) * 0.875);
+    for (const [column, offset, readout, ratio] of meters) check(column, offset, readout, 0.875 * ratio);
+    expect(stopInterval).not.toHaveBeenCalledWith(timer);
+    setSystemTime(now + 300);
+    frame();
+    expect(stopInterval).toHaveBeenCalledWith(timer);
+    await term.flush();
+    check(0, 2, "100 / 400 tok", 0.25);
+    expect(check(1, 2, "100%", 1)).toBe("█".repeat(24));
+    check(2, 1, "100%", 1);
+
+    Object.assign(task, { prefilled: 0, kvUsed: 0 });
+    await refresh();
+    const reset = animation();
+    expect(reset.timer).not.toBe(timer);
+    state.engine.phase = "IDLE";
+    Object.assign(task, { kvUsed: undefined, kvResident: 256 });
+    await refresh();
+    check(0, 2, "— / — tok", 0);
+    expect(line(0, 5)).toContain("256 位置/层");
+    expect(stopInterval).toHaveBeenCalledWith(reset.timer);
+    state.engine.phase = "DECODE";
+    Object.assign(task, { prefilled: 25, kvUsed: 25 });
+    await refresh();
+    check(0, 2, "25 / 400 tok", 0.0625);
+    check(0, 5, "25 / 100 tok", 0.25);
+
+    task.output = 0;
+    await refresh();
+    const rebuilt = animation();
+    term.mockInput.pressKey("2");
+    await term.flush();
+    expect(stopInterval).toHaveBeenCalledWith(rebuilt.timer);
+    render.mockClear();
+    rebuilt.frame();
+    expect(render).not.toHaveBeenCalled();
+
+    term.mockInput.pressKey("1");
+    await term.flush();
+    task.output = 100;
+    await refresh();
+    const stopped = animation();
+    expect(stopped.timer).not.toBe(rebuilt.timer);
+    closed = true;
+    await close();
+    expect(stopInterval).toHaveBeenCalledWith(stopped.timer);
+    render.mockClear();
+    stopped.frame();
+    expect(render).not.toHaveBeenCalled();
+  } finally {
+    charts.mockRestore();
+    render.mockRestore();
+    startInterval.mockRestore();
+    stopInterval.mockRestore();
+    if (!closed) await close();
+  }
+});
 
 test("GPU throttle status colors actual limits and board limits separately", async () => {
   const { state, term, rows, close } = await open(175, 55);
@@ -309,6 +441,8 @@ test("the chart time bar highlights the window and follows h/l and the arrows im
   setSystemTime(now);
   const { term, rows, close } = await open(175, 55);
   const updates = spyOn(BrailleChart.prototype, "update");
+  const startInterval = spyOn(globalThis, "setInterval");
+  const stopInterval = spyOn(globalThis, "clearInterval");
   try {
     const barIndex = rows().findIndex(line => line.startsWith("┌─ Decode 速度")) - 1;
     const bar = () => rows()[barIndex]!;
@@ -335,8 +469,19 @@ test("the chart time bar highlights the window and follows h/l and the arrows im
     expect(initial).toMatch(/【1m】.+13:03:56 — 13:04:56/);
     expect(await step("left", 15_000)).toBe(shorter);
     expect(await step("right", 60_000)).toBe(initial);
+    startInterval.mockClear();
     expect(await step("r", 300_000)).toMatch(/【5m】.+12:59:56 — 13:04:56/);
-  } finally { updates.mockRestore(); await close(); }
+    const timers = startInterval.mock.results.map(result => result.value);
+    expect(timers).toHaveLength(9);
+    term.mockInput.pressKey("2");
+    await term.flush();
+    for (const timer of timers) expect(stopInterval).toHaveBeenCalledWith(timer);
+  } finally {
+    updates.mockRestore();
+    startInterval.mockRestore();
+    stopInterval.mockRestore();
+    await close();
+  }
 });
 
 for (const width of [80, 56]) {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { BrailleChart, scaleFor } from "../src/ui/components/braille-chart";
@@ -77,6 +77,79 @@ describe("scaleFor", () => {
 });
 
 describe("BrailleChart", () => {
+  test("eases the curve's time and Y ranges while numbers and the marker use the target ranges immediately", async () => {
+    const setup = await createTestRenderer({ width: 40, height: 10 });
+    const chart = new BrailleChart(setup.renderer, 40, 10, "watts");
+    setup.renderer.root.add(chart);
+    const startInterval = spyOn(globalThis, "setInterval");
+    const stopInterval = spyOn(globalThis, "clearInterval");
+    const render = spyOn(chart, "requestRender");
+    const animation = () => {
+      const index = startInterval.mock.calls.findLastIndex(([, delay]) => delay === 1000 / 60);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return { frame: startInterval.mock.calls[index]![0], timer: startInterval.mock.results[index]!.value };
+    };
+    try {
+      setSystemTime(now);
+      const gap = { at: 30 };
+      chart.update([{ at: 10, watts: 80 }, gap, { at: 60, watts: 50 }], 0, 100, { watts: 100 });
+      await setup.renderOnce();
+      expect(startInterval).not.toHaveBeenCalled();
+      expect(brailleCells(setup.captureCharFrame().split("\n")[5]!)).toEqual([[25, 0x04]]);
+
+      const points = [gap, { at: 60, watts: 60 }];
+      const marker = { start: 132, end: 132 };
+      chart.update(points, 20, 140, { watts: 200 }, marker);
+      const { frame, timer } = animation();
+      for (const [elapsed, row, column, bits] of [
+        [0, 4, 25, 0x04], [75, 6, 19, 0x20], [150, 7, 17, 0x01], [300, 7, 16, 0x02],
+      ] as const) {
+        if (elapsed > 0) {
+          setSystemTime(now + elapsed);
+          render.mockClear();
+          frame();
+          expect(render).toHaveBeenCalledTimes(1);
+        }
+        await setup.renderOnce();
+        const lines = setup.captureCharFrame().split("\n");
+        expect(lines[0]).toContain("● PWR 现 60W 峰 60W");
+        expect(lines[1]).toMatch(/^ 200 /);
+        expect(lines[5]).toMatch(/^ 100 /);
+        expect(brailleCells(lines[1]!)).toEqual([[36, 0x19], [37, 0x01]]);
+        expect(brailleCells(lines[9]!)).toEqual([[36, 0xe0], [37, 0x40]]);
+        expect(brailleCells(lines[row]!)).toEqual([[column, bits]]);
+        expect(brailleCells(lines[2]!)).toEqual(elapsed === 0 ? [[8, 0x80]] : []);
+        expect(stopInterval.mock.calls.some(([id]) => id === timer)).toBe(elapsed === 300);
+      }
+
+      chart.update(points, 20, 160, { watts: 200 }, marker);
+      const next = animation();
+      expect(next.timer).not.toBe(timer);
+      setSystemTime(now + 450);
+      next.frame();
+      await setup.renderOnce();
+      const curve = () => brailleCells(setup.captureCharFrame().split("\n")[7]!);
+      expect(curve()).toEqual([[14, 0x10]]);
+      chart.update(points, 20, 180, { watts: 200 }, marker);
+      await setup.renderOnce();
+      expect(curve()).toEqual([[14, 0x10]]);
+      expect(animation().timer).toBe(next.timer);
+      chart.destroy();
+      expect(stopInterval).toHaveBeenCalledWith(next.timer);
+      render.mockClear();
+      next.frame();
+      chart.update(points, 20, 200);
+      expect(render).not.toHaveBeenCalled();
+      expect(animation().timer).toBe(next.timer);
+    } finally {
+      render.mockRestore();
+      startInterval.mockRestore();
+      stopInterval.mockRestore();
+      setSystemTime();
+      await setup.dispose();
+    }
+  });
+
   test("draws separate arrow pairs at the four-pixel threshold and merges closer endpoints at their midpoint", async () => {
     const setup = await createTestRenderer({ width: 12, height: 5 });
     try {

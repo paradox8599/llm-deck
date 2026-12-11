@@ -6,6 +6,7 @@ import {
   type RenderContext,
 } from "@opentui/core";
 import type { Metric, Point } from "../../types";
+import { ANIMATION_DURATION_MS, ANIMATION_FRAME_MS, easeOutCubic } from "../number-animator";
 import { palette } from "../theme";
 
 /** Braille dot bits indexed as [row][column] inside one 2x4 character cell. */
@@ -71,6 +72,15 @@ export interface Scale {
   current?: number;
   peak?: number;
   count: number;
+}
+
+interface TimeRange { from: number; to: number }
+type YRange = Pick<Scale, "lo" | "hi">;
+interface PlotDomains { time: TimeRange; a: YRange; b?: YRange }
+
+function sameDomains(a: PlotDomains, b: PlotDomains): boolean {
+  return a.time.from === b.time.from && a.time.to === b.time.to &&
+    a.a.lo === b.a.lo && a.a.hi === b.a.hi && a.b?.lo === b.b?.lo && a.b?.hi === b.b?.hi;
 }
 
 function finite(v: number | undefined): v is number {
@@ -163,12 +173,16 @@ function axisTickLabels(metric: Metric, scale: Scale, rows: number[], limit?: nu
 export class BrailleChart extends FrameBufferRenderable {
   private metricA!: Metric;
   private metricB?: Metric;
-  private points: Point[] = [];
-  private from = 0;
-  private to = 1;
+  private points?: Point[];
+  private plotPoints: Point[] = [];
+  private time: TimeRange = { from: 0, to: 1 };
+  private scaleA: Scale;
+  private scaleB?: Scale;
   private limits: ChartLimits = {};
   private marker?: ChartMarker;
   private ready = false;
+  private transition?: { from: PlotDomains; started: number };
+  private timer?: ReturnType<typeof setInterval>;
 
   private readonly colors: Record<
     "bg" | "panel" | "text" | "muted" | "amber" | "cyan" | "rule",
@@ -192,20 +206,82 @@ export class BrailleChart extends FrameBufferRenderable {
     });
     this.metricA = a;
     this.metricB = b;
+    this.scaleA = scaleFor([], a);
+    this.scaleB = b === undefined ? undefined : scaleFor([], b);
     this.ready = true;
     this.render();
   }
 
   update(points: Point[], from: number, to: number, limits: ChartLimits = {}, marker?: ChartMarker): void {
+    if (this.isDestroyed) return;
+    const now = Date.now();
+    const previous = this.points ? this.plotDomains(now) : undefined;
+    const previousTarget = this.targetDomains();
     // A stable chronological order is required for line segments and for
     // "current" (last visible sample).
     this.points = [...points].sort((a, b) => a.at - b.at);
-    this.from = from;
-    this.to = to > from ? to : from + 1;
+    this.time = { from, to: to > from ? to : from + 1 };
     this.limits = limits;
     this.marker = marker;
-    this.render();
+    this.scaleA = scaleFor(this.points, this.metricA, limits[this.metricA]);
+    this.scaleB = this.metricB === undefined ? undefined : scaleFor(this.points, this.metricB, limits[this.metricB]);
+    const target = this.targetDomains();
+    if (previous && !sameDomains(previousTarget, target)) {
+      this.transition = sameDomains(previous, target) ? undefined : { from: previous, started: now };
+    }
+
+    const domains = this.plotDomains(now);
+    // Keep visible outgoing points during a pan or zoom. The latest samples
+    // own the new window, including any gaps, and alone determine its labels.
+    if (domains.time.from !== from || domains.time.to !== this.time.to) {
+      const first = Math.min(from, this.points[0]?.at ?? from);
+      const last = Math.max(this.time.to, this.points.at(-1)?.at ?? this.time.to);
+      this.plotPoints = [
+        ...this.plotPoints.filter(point => point.at >= domains.time.from && point.at < first),
+        ...this.points,
+        ...this.plotPoints.filter(point => point.at > last && point.at <= domains.time.to),
+      ];
+    } else this.plotPoints = this.points;
+    this.render(domains);
     this.requestRender();
+    if (this.transition) this.timer ??= setInterval(() => {
+      if (this.isDestroyed || this.timer === undefined) return;
+      this.render();
+      this.requestRender();
+    }, ANIMATION_FRAME_MS);
+  }
+
+  private stopAnimation(): void {
+    if (this.timer === undefined) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  protected override destroySelf(): void {
+    this.stopAnimation();
+    super.destroySelf();
+  }
+
+  private targetDomains(): PlotDomains {
+    return { time: this.time, a: this.scaleA, b: this.scaleB };
+  }
+
+  private plotDomains(now = Date.now()): PlotDomains {
+    const { time, scaleA, scaleB, transition } = this;
+    if (!transition || now - transition.started >= ANIMATION_DURATION_MS) {
+      this.transition = undefined;
+      return this.targetDomains();
+    }
+    const progress = easeOutCubic((now - transition.started) / ANIMATION_DURATION_MS);
+    const interpolate = (from: number, to: number) => from + (to - from) * progress;
+    const axis = (from: YRange, to: YRange) => ({
+      lo: interpolate(from.lo, to.lo), hi: interpolate(from.hi, to.hi),
+    });
+    return {
+      time: { from: interpolate(transition.from.time.from, time.from), to: interpolate(transition.from.time.to, time.to) },
+      a: axis(transition.from.a, scaleA),
+      b: scaleB && axis(transition.from.b ?? scaleB, scaleB),
+    };
   }
 
   protected onResize(width: number, height: number): void {
@@ -216,7 +292,13 @@ export class BrailleChart extends FrameBufferRenderable {
     if (this.ready) this.render();
   }
 
-  private render(): void {
+  private render(domains = this.plotDomains()): void {
+    const { scaleA, scaleB, metricB } = this;
+    if (!this.transition) {
+      this.stopAnimation();
+      if (this.points) this.plotPoints = this.points;
+    }
+
     const fb = this.frameBuffer;
     if (!fb || this.isDestroyed) return;
     const width = fb.width;
@@ -231,9 +313,6 @@ export class BrailleChart extends FrameBufferRenderable {
     const left = pad;
     const contentWidth = width - pad * 2;
 
-    const scaleA = scaleFor(this.points, this.metricA, this.limits[this.metricA]);
-    const metricB = this.metricB;
-    const scaleB = metricB === undefined ? undefined : scaleFor(this.points, metricB, this.limits[metricB]);
     const sharedAxis = metricB !== undefined && PERCENT.has(this.metricA) && PERCENT.has(metricB);
     const top = height > 1 ? 1 : 0;
     const plotRows = height - top;
@@ -283,9 +362,9 @@ export class BrailleChart extends FrameBufferRenderable {
     const bitsA = new Uint8Array(cells);
     const bitsB = new Uint8Array(cells);
     const bitsM = new Uint8Array(cells);
-    this.plotSeries(bitsA, this.points, this.metricA, scaleA, plotWidth, plotRows);
-    if (metricB !== undefined && scaleB !== undefined) {
-      this.plotSeries(bitsB, this.points, metricB, scaleB, plotWidth, plotRows);
+    this.plotSeries(bitsA, this.plotPoints, this.metricA, domains.time, domains.a, plotWidth, plotRows);
+    if (metricB !== undefined && domains.b !== undefined) {
+      this.plotSeries(bitsB, this.plotPoints, metricB, domains.time, domains.b, plotWidth, plotRows);
     }
     if (this.marker) this.plotMarker(bitsM, this.marker, plotWidth, plotRows);
 
@@ -333,29 +412,27 @@ export class BrailleChart extends FrameBufferRenderable {
     bits: Uint8Array,
     points: Point[],
     metric: Metric,
-    scale: Scale,
+    time: TimeRange,
+    { lo, hi }: YRange,
     width: number,
     plotRows: number,
   ): void {
-    if (scale.count === 0) return;
     const pixelsW = width * 2;
     const pixelsH = plotRows * 4;
     let previous: { x: number; y: number } | undefined;
 
     for (const point of points) {
       if (point.requestCompletion && metric !== "mtp") continue;
-      if (point.at < this.from || point.at > this.to) {
-        previous = undefined;
-        continue;
-      }
+      if (point.at < time.from) continue;
+      if (point.at > time.to) break;
       const value = point[metric];
       if (!finite(value)) {
         // A missing sample must not connect its neighbours.
         previous = undefined;
         continue;
       }
-      const x = this.timeX(point.at, pixelsW);
-      const ratio = (value - scale.lo) / (scale.hi - scale.lo);
+      const x = this.timeX(point.at, pixelsW, time);
+      const ratio = (value - lo) / (hi - lo);
       const y = Math.round((1 - ratio) * (pixelsH - 1));
       const current = { x, y: clamp(y, 0, pixelsH - 1) };
       if (previous) this.line(bits, width, plotRows, previous, current);
@@ -367,8 +444,9 @@ export class BrailleChart extends FrameBufferRenderable {
   private plotMarker(bits: Uint8Array, marker: ChartMarker, width: number, plotRows: number): void {
     const pixelsW = width * 2;
     const pixelsH = plotRows * 4;
+    const { from, to } = this.time;
     const visibleX = (at: number) =>
-      at >= this.from && at <= this.to ? this.timeX(at, pixelsW) : undefined;
+      at >= from && at <= to ? this.timeX(at, pixelsW, this.time) : undefined;
     const xStart = visibleX(marker.start);
     const xEnd = visibleX(marker.end);
     // Leave at least one blank pixel between the three-dot arrowheads.
@@ -385,9 +463,8 @@ export class BrailleChart extends FrameBufferRenderable {
     }
   }
 
-  private timeX(at: number, pixelsW: number): number {
-    const span = this.to - this.from;
-    return clamp(Math.round(((at - this.from) / span) * (pixelsW - 1)), 0, pixelsW - 1);
+  private timeX(at: number, pixelsW: number, { from, to }: TimeRange): number {
+    return clamp(Math.round(((at - from) / (to - from)) * (pixelsW - 1)), 0, pixelsW - 1);
   }
 
   private line(
