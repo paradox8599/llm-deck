@@ -6,7 +6,7 @@ import {
   type RenderContext,
 } from "@opentui/core";
 import type { Metric, Point } from "../../types";
-import { ANIMATION_DURATION_MS, ANIMATION_FRAME_MS, easeOutCubic } from "../number-animator";
+import { ANIMATION_DURATION_MS, ANIMATION_FRAME_MS, easeOutCubic, motionEnabled } from "../number-animator";
 import { palette } from "../theme";
 
 /** Braille dot bits indexed as [row][column] inside one 2x4 character cell. */
@@ -181,6 +181,7 @@ export class BrailleChart extends FrameBufferRenderable {
   private limits: ChartLimits = {};
   private marker?: ChartMarker;
   private ready = false;
+  private readonly animate = motionEnabled();
   private transition?: { from: PlotDomains; started: number };
   private timer?: ReturnType<typeof setInterval>;
 
@@ -215,7 +216,7 @@ export class BrailleChart extends FrameBufferRenderable {
   update(points: Point[], from: number, to: number, limits: ChartLimits = {}, marker?: ChartMarker): void {
     if (this.isDestroyed) return;
     const now = Date.now();
-    const previous = this.points ? this.plotDomains(now) : undefined;
+    const previous = this.animate && this.points ? this.plotDomains(now) : undefined;
     const previousTarget = this.targetDomains();
     // A stable chronological order is required for line segments and for
     // "current" (last visible sample).

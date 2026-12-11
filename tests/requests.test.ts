@@ -208,3 +208,19 @@ test("Tab2 h/l match the arrows, wrapping periods and resetting the model and se
     expect(await fromFilteredSession("right")).toEqual(today);
   } finally { await stop(); db.close(); }
 });
+
+test("short request history replaces empty headers with guidance and keeps the first result selectable", async () => {
+  const { term, db, stop } = await setup(44, 13, 0);
+  try {
+    const frame = term.captureCharFrame;
+    expect(frame()).toContain("此时段暂无请求 · 按 h/l 切换时段");
+    expect(frame()).not.toMatch(/时间\s+状态/);
+    seed(db, 1);
+    term.mockInput.pressKey("F2");
+    await term.flush();
+    expect(frame()).toMatch(/▸ .*Done\s+alpha/);
+    term.mockInput.pressEnter();
+    await term.flush();
+    expect(frame()).toContain("请求详情");
+  } finally { await stop(); db.close(); }
+});

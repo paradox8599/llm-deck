@@ -9,7 +9,7 @@ export function recentRequests(s: Screen, height: number) {
   const capacity = Math.max(0, height - 4); // borders, summary and table header
   const table = requestTable(s, root, capacity);
   return { root, capacity, update(rows: RequestRow[], selected: number, stats: string) {
-    summary.content = stats;
-    table.update(rows, selected);
+    summary.content = rows.length ? stats : "暂无请求";
+    table.update(rows, selected, "推理请求结束后显示在这里");
   } };
 }

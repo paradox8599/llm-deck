@@ -32,3 +32,39 @@ test("request modal removes underlying CJK content, including after a resize", a
     expect(term.captureCharFrame()).toContain("影");
   } finally { await stop(); db.close(); }
 });
+
+test("short request details wrap long fields, scroll by keyboard, and return to the selected row", async () => {
+  const term = await createTestRenderer({ width: 44, height: 13, kittyKeyboard: true });
+  const db = new RequestStore(":memory:", 0);
+  db.put({ id: "older", model: "older-model", status: "Done", ended: 1000,
+    path: `/v1/${"segment/".repeat(8)}path-tail` });
+  db.put({ id: "newer", model: "newer-model", status: "Done", ended: 2000 });
+  const stop = await mountUI(term.renderer, {
+    db, series: new TimeSeries(), exportCsv: () => "",
+    state: { started: Date.now(), service: "监控", host: {}, gpu: {},
+      engine: { online: false, cache: [] }, processes: [], logs: [] },
+  }, error => { throw error; });
+  const frame = term.captureCharFrame;
+  try {
+    term.mockInput.pressArrow("down");
+    term.mockInput.pressEnter();
+    await term.flush();
+    expect(frame()).toContain("older-model");
+    expect(frame()).toContain("Esc  返回  j/k 滚动");
+    expect(frame()).toContain("path-tail");
+    expect(frame()).not.toContain("Checkpoints —");
+    term.mockInput.pressKey("END");
+    await term.flush();
+    expect(frame()).toContain("Checkpoints —");
+    term.resize(46, 13);
+    await term.flush();
+    expect(frame()).toContain("Checkpoints —");
+    term.mockInput.pressKey("HOME");
+    await term.flush();
+    expect(frame()).toContain("older-model");
+    term.mockInput.pressTab();
+    term.mockInput.pressEscape();
+    await term.flush();
+    expect(frame()).toMatch(/▸ .*older-model/);
+  } finally { await stop(); db.close(); }
+});

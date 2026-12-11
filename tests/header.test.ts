@@ -228,7 +228,7 @@ test("Tab and Shift+Tab navigate independently of numeric presets, including in 
   } finally { await stop(); mock.stop(); db.close(); }
 });
 
-test("switching and a partial failure remain visible without blocking the TUI", async () => {
+test("power feedback delays and holds the pending label before showing a partial failure", async () => {
   const command = Promise.withResolvers<void>();
   const power = createPowerController(DEFAULT_POWER_PRESETS, {
     async gpu(_, __, changed) { await command.promise; changed(); },
@@ -238,12 +238,19 @@ test("switching and a partial failure remain visible without blocking the TUI", 
   try {
     term.mockInput.pressKey("2");
     await term.flush();
-    expect(rows()[1]).toContain("切换中 · 档位 [2] 均衡");
+    expect(rows()[1]).toContain("档位 [1] 无限制");
     term.mockInput.pressKey("\t");
     await term.flush();
     expect(rows()[0]).toContain("▸[F2]");
+    await Bun.sleep(325);
+    await term.flush();
+    expect(rows()[1]).toContain("切换中 · 档位 [2] 均衡");
     command.resolve();
     await term.flush();
+    expect(rows()[1]).toContain("切换中 · 档位 [2] 均衡");
+    await Bun.sleep(425);
+    await term.flush();
     expect(rows()[1]).toContain("部分生效 · [2] CPU: sudo -n 授权失败");
+    expect(rows()[1]).toContain("按 2 重试");
   } finally { command.resolve(); await stop(); db.close(); }
 });

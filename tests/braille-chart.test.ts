@@ -150,6 +150,24 @@ describe("BrailleChart", () => {
     }
   });
 
+  test("reduced motion draws the new chart range immediately", async () => {
+    const term = await createTestRenderer({ width: 40, height: 10 });
+    const previous = process.env.LLM_DECK_REDUCED_MOTION;
+    try {
+      process.env.LLM_DECK_REDUCED_MOTION = "1";
+      const chart = new BrailleChart(term.renderer, 40, 10, "watts");
+      term.renderer.root.add(chart);
+      chart.update([{ at: 10, watts: 80 }], 0, 100, { watts: 100 });
+      chart.update([{ at: 60, watts: 60 }], 20, 140, { watts: 200 });
+      await term.renderOnce();
+      expect(brailleCells(term.captureCharFrame().split("\n")[7]!)).toEqual([[16, 0x02]]);
+    } finally {
+      if (previous === undefined) delete process.env.LLM_DECK_REDUCED_MOTION;
+      else process.env.LLM_DECK_REDUCED_MOTION = previous;
+      await term.dispose();
+    }
+  });
+
   test("draws separate arrow pairs at the four-pixel threshold and merges closer endpoints at their midpoint", async () => {
     const setup = await createTestRenderer({ width: 12, height: 5 });
     try {

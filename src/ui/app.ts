@@ -1,5 +1,5 @@
-import { createCliRenderer, fg, StyledText, type BoxRenderable, type CliRenderer, type KeyEvent } from "@opentui/core";
-import { box, padDisplayEnd, text, type Screen, type View } from "./layout";
+import { createCliRenderer, fg, StyledText, type CliRenderer, type KeyEvent } from "@opentui/core";
+import { box, clipDisplay, text, type Screen, type View } from "./layout";
 import { overview, type OverviewState } from "./views/overview";
 import { requests, type RequestsState } from "./views/requests";
 import { system, type SystemState } from "./views/system";
@@ -10,7 +10,6 @@ import type { RequestRow } from "../types";
 import type { PowerController, PowerKey } from "../power";
 
 type Sources = Pick<Screen, "state" | "db" | "series" | "exportCsv"> & { power?: PowerController };
-const globalHints = " Tab 切页  1-4 功耗档位  q 退出";
 const hintDivider = "  │  ";
 export async function startUI(sources: Sources, exit: (error?: unknown) => void) {
   const renderer = await createCliRenderer({ screenMode: "alternate-screen", exitOnCtrlC: false, exitSignals: [],
@@ -19,7 +18,8 @@ export async function startUI(sources: Sources, exit: (error?: unknown) => void)
 }
 
 export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (error?: unknown) => void) {
-  let tab = 1, notice = "", noticeUntil = 0, modal: BoxRenderable | undefined, selected: RequestRow | undefined;
+  let tab = 1, notice: { text: string; color: string; until: number } | undefined;
+  let modal: ReturnType<typeof requestModal> | undefined, selected: RequestRow | undefined;
   const s: Screen = { ...sources, renderer, width: renderer.width, height: 0,
     detail(row) {
       selected = row;
@@ -27,9 +27,9 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
       // leave the second terminal cell of a wide glyph visible under the dialog.
       frame.visible = false;
       modal = requestModal(s, row);
-      renderer.root.add(modal);
+      renderer.root.add(modal.root);
     },
-    notice(msg) { notice = msg; noticeUntil = Date.now() + 6000; },
+    notice(msg, error) { notice = { text: msg, color: error ? p.error : p.amber, until: Date.now() + 6000 }; },
   };
   const frame = box(s, { width: "100%", height: "100%", backgroundColor: p.bg });
   renderer.root.add(frame);
@@ -51,18 +51,26 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
     view = tab === 1 ? overview(s, home) : tab === 2 ? requests(s, history) : system(s, sys);
     body.add(view.root);
     if (selected) {
-      modal?.destroyRecursively();
+      const offset = modal?.scroll.scrollTop ?? 0;
+      modal?.root.destroyRecursively();
       s.detail(selected);
+      modal?.scroll.scrollTo(offset);
     }
   }
   function refresh() {
     if (modal || !view) return;
     head.update(tab);
-    footer.content = Date.now() < noticeUntil ? ` ${notice}` : new StyledText([
-      fg(p.muted)(globalHints),
-      fg(p.rule)(hintDivider),
-      fg(p.amber)(padDisplayEnd(view.hints, s.width - Bun.stringWidth(globalHints + hintDivider)).trimEnd()),
-    ]);
+    if (notice && Date.now() < notice.until) {
+      footer.content = new StyledText([fg(notice.color)(clipDisplay(` ${notice.text}`, s.width))]);
+    } else {
+      notice = undefined;
+      const powerHint = !sources.power ? "" : s.width < 80 ? "  1–4" : "  1–4 功耗档位";
+      const global = s.width < 56 ? " Tab  q" : ` Tab 切页${powerHint}  q 退出`;
+      const room = s.width - Bun.stringWidth(global + hintDivider);
+      footer.content = room > 1 ? new StyledText([
+        fg(p.muted)(global), fg(p.rule)(hintDivider), fg(p.amber)(clipDisplay(view.hints, room)),
+      ]) : new StyledText([fg(p.amber)(clipDisplay(view.hints, s.width))]);
+    }
     view.refresh();
   }
   const safeRefresh = () => { try { refresh(); } catch (error) { exit(error); } };
@@ -71,8 +79,17 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
       const name = k.sequence === "G" || (k.name === "g" && k.shift) ? "G" : k.name;
       if (name === "q" || (k.ctrl && name === "c")) { exit(); return; }
       if (modal) {
-        if (name !== "escape") return;
-        modal.destroyRecursively(); modal = undefined; selected = undefined;
+        switch (name) {
+          case "up": case "k": modal.scroll.scrollBy(-1); return;
+          case "down": case "j": modal.scroll.scrollBy(1); return;
+          case "pageup": modal.scroll.scrollBy(-1, "viewport"); return;
+          case "pagedown": modal.scroll.scrollBy(1, "viewport"); return;
+          case "home": modal.scroll.scrollTo(0); return;
+          case "end": modal.scroll.scrollTo(Infinity); return;
+          case "escape": break;
+          default: return;
+        }
+        modal.root.destroyRecursively(); modal = undefined; selected = undefined;
         frame.visible = true;
       } else if (name === "tab") {
         tab = (tab - 1 + (k.shift ? 2 : 1)) % 3 + 1;
@@ -89,7 +106,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   }
   const resize = () => { try { rebuild(); refresh(); } catch (error) { exit(error); } };
   try { rebuild(); refresh(); }
-  catch (error) { view?.destroy?.(); renderer.destroy(); await renderer.closed; throw error; }
+  catch (error) { view?.destroy?.(); head.destroy(); renderer.destroy(); await renderer.closed; throw error; }
   renderer.keyInput.on("keypress", key);
   renderer.on("resize", resize);
   const timer = setInterval(safeRefresh, 500);
@@ -98,6 +115,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
     renderer.keyInput.off("keypress", key);
     renderer.off("resize", resize);
     view?.destroy?.();
+    head.destroy();
     view = undefined;
     renderer.destroy();
     await renderer.closed;

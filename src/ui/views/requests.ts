@@ -1,8 +1,8 @@
-import { ScrollBoxRenderable, StyledText, fg } from "@opentui/core";
+import { StyledText, fg } from "@opentui/core";
 import type { ModelStats } from "../../store/db";
 import type { Period, RequestRow } from "../../types";
-import { requestTable, sizeColumns, type Column } from "../components/request-table";
-import { box, col, fmt, panel, rate, text, type Screen, type View } from "../layout";
+import { requestTable, tableFormat, type Column } from "../components/request-table";
+import { box, clipDisplay, fmt, panel, rate, scrollPane, text, type Screen, type View } from "../layout";
 import { palette as p } from "../theme";
 
 const periods: Period[] = ["session", "today", "7d", "all"];
@@ -47,27 +47,26 @@ function statColumns(width: number): Column<ModelStats>[] {
 export function requests(s: Screen, pos: RequestsState): View {
   const root = box(s, { height: s.height });
   const filter = text(s, root, 1, p.amber);
-  const statsBox = panel(s, "模型统计", { height: 6 });
+  const maxStatsHeight = s.height >= 10 ? Math.min(8, s.height - 6) : 0;
+  const statsBox = panel(s, "模型统计", { visible: maxStatsHeight > 0 });
   root.add(statsBox);
   // Header stays fixed while the model rows scroll.
   const statsHeader = text(s, statsBox, 1, p.muted);
-  const statsScroll = new ScrollBoxRenderable(s.renderer, {
-    flexGrow: 1, scrollX: false, scrollY: true, verticalScrollbarOptions: { visible: false },
-  });
-  statsBox.add(statsScroll);
+  const statsScroll = scrollPane(s, statsBox);
   const statsText = text(s, statsScroll, 1);
   const list = panel(s, "请求记录", { flexGrow: 1, minHeight: 0 });
   root.add(list);
   const heading = text(s, list, 1, p.muted);
-  // The widest page occurs with the 6-line (minimum) model card.
-  const maxPage = Math.max(1, s.height - 11);
+  const maxPage = Math.max(1, s.height - Math.min(6, maxStatsHeight) - 5);
   const table = requestTable(s, list, maxPage);
+  const statLine = tableFormat(s.width - 4, s.width, statColumns(s.width));
   let page = maxPage;
   let count = 0, rows: RequestRow[] = [], models: string[] = [];
   function reset() { pos.offset = 0; pos.selected = 0; statsScroll.scrollTo(0); }
-  const hints = s.width >= 115
-    ? "h/l 时段  j/k 选择  Enter 详情  m 模型  e CSV  [/] 统计  PgUp/Dn 翻页  g/G 首末"
-    : "h/l 时段 j/k 选择 Enter 详情 m e CSV [/] PgUp/Dn g/G";
+  const hints = s.width < 56 ? "Enter 详情  h/l 时段  e CSV"
+    : s.width < 80 ? "h/l 时段  m 模型  Enter 详情  e CSV"
+      : s.width < 115 ? "h/l 时段 j/k 选择 Enter 详情 m e CSV [/] PgUp/Dn g/G"
+        : "h/l 时段  j/k 选择  Enter 详情  m 模型  e CSV  [/] 统计  PgUp/Dn 翻页  g/G 首末";
   return {
     root, hints,
     refresh() {
@@ -78,29 +77,33 @@ export function requests(s: Screen, pos: RequestsState): View {
       count = stats.reduce((acc, v) => acc + v.count, 0);
       // Size the model card to the visible rows, floored at six and capped at
       // eight lines so a short list leaves the space to the request table.
-      const statsHeight = Math.max(6, Math.min(8, stats.length + 3));
+      const statsHeight = Math.min(maxStatsHeight, Math.max(6, stats.length + 3));
       statsBox.height = statsHeight;
       page = Math.max(1, s.height - statsHeight - 5);
       pos.selected = Math.max(0, Math.min(count - 1, pos.selected));
       pos.offset = Math.max(0, Math.min(pos.offset, count - page, pos.selected));
       if (pos.selected >= pos.offset + page) pos.offset = pos.selected - page + 1;
       rows = s.db.list(per, pos.model, page, pos.offset);
-      filter.content = new StyledText([
-        ...labels.map((label, i) => i === pos.period ? amber(` 【${label}】 `) : muted(` ${label} `)),
-        amber(`   模型: ${pos.model ?? "全部"}`),
+      const period = ` 【${labels[pos.period]}】 `;
+      const model = `模型: ${pos.model ?? "全部"}`;
+      const tabs = labels.map((label, i) => i === pos.period ? period : ` ${label} `);
+      filter.content = new StyledText(s.width < 46 ? [
+        amber(period), muted(clipDisplay(model, s.width - Bun.stringWidth(period))),
+      ] : [
+        ...tabs.map((label, i) => (i === pos.period ? amber : muted)(label)),
+        amber(`   ${clipDisplay(model, s.width - Bun.stringWidth(tabs.join("") + "   "))}`),
       ]);
 
-      const visible = statColumns(s.width).filter((c) => s.width >= c.from);
-      const sizes = sizeColumns(s.width - 4, visible);
-      statsHeader.content = visible.map((c, i) => col(c.title, sizes[i]!)).join(" ");
-      const lines = stats.length
-        ? stats.map((v) => visible.map((c, i) => col(c.cell(v), sizes[i]!)).join(" "))
-        : ["此时段暂无匹配请求"];
+      statsHeader.height = stats.length ? 1 : 0;
+      statsHeader.content = stats.length ? statLine() : "";
+      const empty = pos.model ? "暂无匹配请求 · 按 m 切换模型"
+        : per === "all" ? "暂无请求 · 等待推理完成" : "此时段暂无请求 · 按 h/l 切换时段";
+      const lines = stats.length ? stats.map(statLine) : ["暂无可统计的请求"];
       statsText.height = lines.length;
       statsText.content = lines.join("\n");
 
       heading.content = `共 ${count} 条请求    选中 ${count ? pos.selected + 1 : 0} / ${count}`;
-      table.update(rows, pos.selected - pos.offset, page);
+      table.update(rows, pos.selected - pos.offset, empty, page);
     },
     key(name) {
       switch (name) {
@@ -116,7 +119,7 @@ export function requests(s: Screen, pos: RequestsState): View {
         }
         case "e":
           try { s.notice(`已导出 ${s.exportCsv(s.db.csv(periods[pos.period]!, pos.model))}`); }
-          catch (e) { s.notice(`导出失败: ${e}`); }
+          catch { s.notice("CSV 导出失败 · 按 e 重试 · 请检查导出目录是否可写", true); }
           break;
         case "down": case "j": pos.selected++; break;
         case "up": case "k": pos.selected--; break;

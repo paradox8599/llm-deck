@@ -3,7 +3,7 @@ import { parseThrottleMask, THROTTLE_BOARD_LIMIT, THROTTLE_KNOWN_MASK, THROTTLE_
 import type { SessionStats } from "../../store/db";
 import type { Snapshot } from "../../types";
 import { box, fmt, gib, padDisplayEnd, padDisplayStart, panel, rate, text, type Screen } from "../layout";
-import { ANIMATION_FRAME_MS, NumberAnimator } from "../number-animator";
+import { ANIMATION_FRAME_MS, motionEnabled, NumberAnimator } from "../number-animator";
 import { palette as p } from "../theme";
 
 type Line = string | StyledText;
@@ -210,13 +210,13 @@ export function statusCards(s: Screen, widths: { inference: number; gpu: number;
   const inference = box(s, { width: widths.inference, height: 17, gap: 1, flexShrink: 0 });
   inference.add(engine.root);
   inference.add(session.root);
-  const animator = new NumberAnimator();
+  const animator = motionEnabled() ? new NumberAnimator() : undefined;
   const meterCards = [engine, gpu, host];
   let timer: ReturnType<typeof setInterval> | undefined;
   let destroyed = false;
   function drawMeters() {
     const now = Date.now();
-    const animate: MeterRatio = (key, ratio) => animator.value(key, ratio, now);
+    const animate: MeterRatio = (key, ratio) => animator ? animator.value(key, ratio, now) : ratio;
     for (const section of meterCards) section.update(animate);
   }
   function stopAnimation() {
@@ -227,7 +227,7 @@ export function statusCards(s: Screen, widths: { inference: number; gpu: number;
   function animateFrame() {
     if (destroyed) return;
     drawMeters();
-    if (!animator.active) stopAnimation();
+    if (!animator?.active) stopAnimation();
     s.renderer.requestRender();
   }
   return {
@@ -236,7 +236,7 @@ export function statusCards(s: Screen, widths: { inference: number; gpu: number;
       if (destroyed) return;
       drawMeters();
       session.update(stats);
-      if (animator.active) timer ??= setInterval(animateFrame, ANIMATION_FRAME_MS);
+      if (animator?.active) timer ??= setInterval(animateFrame, ANIMATION_FRAME_MS);
       else stopAnimation();
     },
     destroy() {

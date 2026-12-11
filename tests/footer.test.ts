@@ -6,7 +6,6 @@ import { TimeSeries } from "../src/store/timeseries";
 import { mountUI } from "../src/ui/app";
 import { palette } from "../src/ui/theme";
 
-const globalHints = " Tab 切页  1-4 功耗档位  q 退出";
 const divider = "  │  ";
 const overview = "h/l/r 时间窗  j/k 选择  Enter 详情";
 const wideRequests = "h/l 时段  j/k 选择  Enter 详情  m 模型  e CSV  [/] 统计  PgUp/Dn 翻页  g/G 首末";
@@ -17,6 +16,8 @@ for (const [width, height, overviewHints, requestHints] of [
   [190, 66, overview, wideRequests],
   [120, 40, `${overview}  PgUp/Dn 图区`, wideRequests],
   [90, 30, `${overview}  PgUp/Dn 图区`, compactRequests],
+  [74, 20, "h/l 时间窗  Enter 详情  PgUp/Dn 图区", "h/l 时段  m 模型  Enter 详情  e CSV"],
+  [44, 13, "Enter 详情  h/l 时间窗  PgUp/Dn", "Enter 详情  h/l 时段  e CSV"],
 ] as const) {
   test(`footer keeps global and page shortcuts on the last row at ${width}×${height}`, async () => {
     const term = await createTestRenderer({ width, height, kittyKeyboard: true });
@@ -29,7 +30,10 @@ for (const [width, height, overviewHints, requestHints] of [
     const lines = () => term.captureCharFrame().trimEnd().split("\n");
     const spans = () => term.captureSpans().lines[height - 1]!.spans;
     try {
-      for (const [key, hints] of [["F1", overviewHints], ["F2", requestHints], ["F3", system]] as const) {
+      const globalHints = width < 56 ? " Tab  q" : " Tab 切页  q 退出";
+      const systemHints = width < 56 ? "Space 暂停  j/k 回看  PgUp/Dn"
+        : width < 80 ? "Space 暂停日志  j/k 回看  PgUp/Dn 上方" : system;
+      for (const [key, hints] of [["F1", overviewHints], ["F2", requestHints], ["F3", systemHints]] as const) {
         term.mockInput.pressKey(key);
         await term.flush();
         const rows = lines();

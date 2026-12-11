@@ -1,11 +1,11 @@
-import { ScrollBoxRenderable, StyledText, fg } from "@opentui/core";
+import { StyledText, fg } from "@opentui/core";
 import { WINDOWS, WINDOW_MS, type WindowName } from "../../store/timeseries";
 import type { Metric, RequestRow } from "../../types";
 import { BrailleChart, type ChartMarker } from "../components/braille-chart";
 import { WIDE_HEADER } from "../components/header";
 import { recentRequests } from "../components/recent-requests";
 import { statusCards } from "../components/status-cards";
-import { box, clock, padDisplayEnd, padDisplayStart, panel, text, type Screen, type View } from "../layout";
+import { box, clock, padDisplayEnd, padDisplayStart, panel, scrollPane, text, type Screen, type View } from "../layout";
 import { palette as p } from "../theme";
 
 export interface OverviewState { window: number; selected: number }
@@ -51,15 +51,16 @@ function trackWidth(width: number, tracks: number, index: number) {
 }
 
 export function overview(s: Screen, pos: OverviewState): View {
-  const root = box(s, { width: s.width, height: s.height });
+  const gap = 1;
+  const root = box(s, { width: s.width, height: s.height, gap });
   const wide = s.width >= WIDE_HEADER;
   const columns = wide ? 3 : s.width >= 80 ? 2 : 1;
-  const gap = 1, statusHeight = 17, plotHeight = 8;
+  const statusHeight = 17, plotHeight = 8;
   const topHeight = wide ? statusHeight : 3 * statusHeight + 2 * gap;
   const timeBarHeight = 1;
   const bandHeight = timeBarHeight + Math.ceil(plots.length / columns) * plotHeight;
   const contentHeight = topHeight + gap + bandHeight;
-  const minRecentHeight = wide ? 9 : 7;
+  const minRecentHeight = Math.min(wide ? 9 : 7, Math.max(5, s.height - 4));
   // Preserve live requests when the status and chart area needs to scroll.
   const topInset = wide && s.height > contentHeight + gap + minRecentHeight ? 1 : 0;
   root.paddingTop = topInset;
@@ -67,13 +68,8 @@ export function overview(s: Screen, pos: OverviewState): View {
   const recentHeight = Math.max(0, Math.min(room - 1, Math.max(minRecentHeight, room - contentHeight)));
   const content = box(s, { width: s.width, height: contentHeight, flexShrink: 0, gap });
   const needsScroll = contentHeight > room - recentHeight;
-  let viewport: ScrollBoxRenderable | undefined;
-  if (needsScroll) {
-    viewport = new ScrollBoxRenderable(s.renderer, { flexGrow: 1, minHeight: 0, scrollY: true,
-      scrollX: false, verticalScrollbarOptions: { visible: false } });
-    viewport.add(content);
-    root.add(viewport);
-  } else root.add(content);
+  const viewport = needsScroll ? scrollPane(s, root) : undefined;
+  (viewport ?? root).add(content);
 
   const top = box(s, { flexDirection: wide ? "row" : "column", width: s.width, height: topHeight, gap, flexShrink: 0 });
   content.add(top);
@@ -101,12 +97,13 @@ export function overview(s: Screen, pos: OverviewState): View {
   }
 
   const recent = recentRequests(s, recentHeight);
-  recent.root.marginTop = gap;
   root.add(recent.root);
   let rows: RequestRow[] = [];
   const select = (index: number) => { pos.selected = Math.max(0, Math.min(index, rows.length - 1)); };
   return {
-    root, hints: `h/l/r 时间窗  j/k 选择  Enter 详情${needsScroll ? "  PgUp/Dn 图区" : ""}`,
+    root, hints: s.width < 56 ? "Enter 详情  h/l 时间窗  PgUp/Dn"
+      : s.width < 80 ? "h/l 时间窗  Enter 详情  PgUp/Dn 图区"
+        : `h/l/r 时间窗  j/k 选择  Enter 详情${needsScroll ? "  PgUp/Dn 图区" : ""}`,
     destroy() {
       cards.destroy();
       for (const chart of charts) chart.destroy();

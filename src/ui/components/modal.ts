@@ -1,6 +1,6 @@
 import type { RequestRow } from "../../types";
 import { stageTime } from "../../store/db";
-import { box, fmt, panel, rate, text, type Screen } from "../layout";
+import { box, fmt, panel, rate, scrollPane, text, type Screen } from "../layout";
 import { palette as p } from "../theme";
 
 /** Local wall-clock time, always `YYYY-MM-DD HH:mm:ss` (24-hour). */
@@ -22,10 +22,11 @@ function stage(row: RequestRow, name: "prefill" | "decode") {
 export function requestModal(s: Screen, row: RequestRow) {
   const overlay = box(s, { position: "absolute", top: 0, left: 0, width: "100%", height: "100%",
     backgroundColor: p.bg, justifyContent: "center", alignItems: "center", zIndex: 20 });
-  const height = Math.max(10, Math.min(s.height, 21));
+  const height = Math.min(s.renderer.height, 21);
   const card = panel(s, "请求详情", { width: Math.min(s.width, 78), height, borderColor: p.amber });
   overlay.add(card);
-  text(s, card, 1, p.cyan).content = `${row.model}   /   ${row.status}`;
+  const scroll = scrollPane(s, card);
+  text(s, scroll, "auto", p.cyan, { wrapMode: "char" }).content = `${row.model}   /   ${row.status}`;
   // Per-request counts and checkpoints exist only for simulated sessions; the
   // durable schema has no columns for them, so real rows stay unknown.
   const detail = s.state.requestDetail?.(row.id);
@@ -52,7 +53,11 @@ export function requestModal(s: Screen, row: RequestRow) {
     `  MTP 接受率 ${rate(row.mtp)}   accepted ${fmt(detail?.accepted)} / generated ${fmt(detail?.generated)}`,
     `  Checkpoints ${checkpoints}`,
   ];
-  text(s, card, Math.max(1, height - 4)).content = lines.join("\n");
-  text(s, card, 1, p.amber).content = "Esc  返回";
-  return overlay;
+  text(s, scroll, "auto", p.text, { wrapMode: "char" }).content = lines.join("\n");
+  const footer = text(s, card, 1, p.amber);
+  footer.content = "Esc  返回";
+  scroll.afterLayout(() => {
+    if (scroll.scrollHeight > scroll.viewport.height) footer.content = "Esc  返回  j/k 滚动";
+  });
+  return { root: overlay, scroll };
 }
