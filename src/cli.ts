@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { version } from "../package.json";
 import { platform } from "./platform";
+import { createHardwarePower } from "./platform/power";
 import { loadConfig } from "./config";
+import { createPowerController, type PowerController } from "./power";
 import { RequestStore } from "./store/db";
 import { pointFromSnapshot, TimeSeries } from "./store/timeseries";
 import { LogTail, RunLog, Supervisor } from "./supervisor";
@@ -28,7 +30,7 @@ const help = `LLM Deck ${version} · 本地推理控制台
   --help           显示帮助
   --version        显示版本
 
-全屏: 1/2/3 切页，Enter 详情，Esc 返回，q 或 Ctrl-C 退出。`;
+全屏: Tab/Shift+Tab 或 F1/F2/F3 切页，1-4 功耗档位，Enter 详情，Esc 返回，q 或 Ctrl-C 退出。`;
 
 async function main() {
   const restore = platform.initConsole();
@@ -59,6 +61,7 @@ async function run() {
   let stopMock: (() => void) | undefined, stopUI: (() => Promise<void>) | undefined;
   let stopGpu: (() => Promise<void>) | undefined, stopHost: (() => Promise<void>) | undefined;
   let collector: LlamaCollector | undefined, supervisor: Supervisor | undefined;
+  let power: PowerController | undefined;
   let sampler: ReturnType<typeof setInterval> | undefined, startup: Promise<void> | undefined;
   const controller = new AbortController();
   const stopped = Promise.withResolvers<void>();
@@ -90,8 +93,12 @@ async function run() {
       else tail.push(`${new Date().toISOString()}  ${line}`);
     };
     const series = new TimeSeries();
-    if (args.mock) stopMock = startMock(state, p => series.add(p), r => db.put(r), log);
-    else {
+    if (args.mock) {
+      const mock = startMock(state, p => series.add(p), r => db.put(r), log);
+      stopMock = mock.stop;
+      power = createPowerController(config.powerPresets, mock.power);
+    } else {
+      if (!args.plain) power = createPowerController(config.powerPresets, createHardwarePower());
       const [{ Reconciler }, { LlamaCollector }] = await Promise.all([
         import("./store/reconciler"), import("./collectors/llama"),
       ]);
@@ -113,7 +120,7 @@ async function run() {
     sampler = setInterval(record, 500);
     if (!args.plain) {
       const { startUI } = await import("./ui/app");
-      if (!controller.signal.aborted) stopUI = await startUI({ state, db, series, exportCsv(content) {
+      if (!controller.signal.aborted) stopUI = await startUI({ state, db, series, power, exportCsv(content) {
         const dir = join(config.dataDir, "exports");
         mkdirSync(dir, { recursive: true });
         const path = join(dir, `${args.mock ? "mock-" : ""}requests-${Date.now()}.csv`);
@@ -132,11 +139,12 @@ async function run() {
     await stopped.promise;
   } finally {
     controller.abort();
-    clearInterval(sampler); stopMock?.();
+    clearInterval(sampler);
     const cleanup = async (op: () => unknown) => {
       try { await op(); } catch (error) { failure ??= error; }
     };
-    await cleanup(() => stopUI?.());
+    await Promise.all([cleanup(() => power?.restore()), cleanup(() => stopUI?.())]);
+    stopMock?.();
     await cleanup(() => startup);
     const finalPoll = async () => { await collector?.finalPoll(); };
     await cleanup(() => supervisor ? supervisor.stop(finalPoll) : finalPoll());

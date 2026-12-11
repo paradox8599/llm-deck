@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
+import { startMock } from "../src/collectors/mock";
+import { createPowerController, DEFAULT_POWER_PRESETS, type PowerController } from "../src/power";
 import { RequestStore } from "../src/store/db";
 import { TimeSeries } from "../src/store/timeseries";
 import type { Snapshot } from "../src/types";
@@ -15,11 +17,11 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   };
 }
 
-async function open(width: number, height: number, state = snapshot()) {
+async function open(width: number, height: number, state = snapshot(), power?: PowerController) {
   const term = await createTestRenderer({ width, height, kittyKeyboard: true });
   const db = new RequestStore(":memory:", state.started);
   const stop = await mountUI(term.renderer,
-    { state, db, series: new TimeSeries(), exportCsv: () => "" }, (error) => { throw error; });
+    { state, db, series: new TimeSeries(), power, exportCsv: () => "" }, (error) => { throw error; });
   await term.flush();
   const rows = () => term.captureCharFrame().trimEnd().split("\n");
   return { term, db, stop, rows };
@@ -33,7 +35,7 @@ for (const width of [175, 120, 115]) {
       expect(lines).toHaveLength(30);
       const bar = lines[0]!;
       expect(Bun.stringWidth(bar)).toBe(width);
-      for (const field of ["LLM DECK", "托管服务", "API ●", "▸[1]", "[2]", "[3]"])
+      for (const field of ["LLM DECK", "托管服务", "API ●", "▸[F1]", "[F2]", "[F3]"])
         expect(bar).toContain(field);
       expect(bar).toMatch(/· \d\d:\d\d:\d\d/);
       expect(bar).toContain("Qwen4-35B-A3B");
@@ -44,13 +46,13 @@ for (const width of [175, 120, 115]) {
         expect(bar).toContain("请求与统计");
         expect(bar).toContain("缓存·进程·日志");
       } else {
-        expect(bar).toContain("[1]状态");
-        expect(bar).toContain("[2]请求");
-        expect(bar).toContain("[3]缓存");
+        expect(bar).toContain("[F1]状态");
+        expect(bar).toContain("[F2]请求");
+        expect(bar).toContain("[F3]缓存");
       }
       // The rate is flush right, so the first body row starts the next line.
       expect(bar.trimEnd()).toMatch(/tok\/s$|t\/s$/);
-      expect(lines[1]).not.toContain("[2]");
+      expect(lines[1]).not.toContain("[F2]");
     } finally { await stop(); db.close(); }
   });
 }
@@ -68,19 +70,19 @@ for (const [width, fullLabels] of [[114, true], [74, false]] as const) {
         expect(identity).toContain(field);
       expect(identity).toMatch(/· \d\d:\d\d:\d\d/);
       expect(identity!.trimEnd()).toContain("tok/s");
-      expect(nav).toContain("▸[1]");
-      expect(nav).toContain("[2]");
-      expect(nav).toContain("[3]");
+      expect(nav).toContain("▸[F1]");
+      expect(nav).toContain("[F2]");
+      expect(nav).toContain("[F3]");
       if (fullLabels) {
         expect(nav).toContain("状态大屏");
         expect(nav).toContain("缓存·进程·日志");
       } else {
-        expect(nav).toContain("[1]状态");
-        expect(nav).toContain("[2]请求");
-        expect(nav).toContain("[3]缓存");
+        expect(nav).toContain("[F1]状态");
+        expect(nav).toContain("[F2]请求");
+        expect(nav).toContain("[F3]缓存");
         expect(nav).not.toContain("状态大屏");
       }
-      expect(body).not.toContain("[3]");
+      expect(body).not.toContain("[F3]");
     } finally { await stop(); db.close(); }
   });
 }
@@ -121,7 +123,7 @@ for (const width of [175, 115, 50]) {
 test("the same header follows the active tab on every page", async () => {
   const { term, db, stop, rows } = await open(175, 30);
   try {
-    for (const [tab, label, marker] of [["2", "本次", "▸[2]"], ["3", "缓存快照", "▸[3]"], ["1", "GPU 状态", "▸[1]"]] as const) {
+    for (const [tab, label, marker] of [["F2", "本次", "▸[F2]"], ["F3", "缓存快照", "▸[F3]"], ["F1", "GPU 状态", "▸[F1]"]] as const) {
       term.mockInput.pressKey(tab);
       await term.flush();
       const lines = rows();
@@ -130,7 +132,7 @@ test("the same header follows the active tab on every page", async () => {
       expect(lines[0]).toContain("LLM DECK");
       expect(lines[0]).toContain("tok/s");
       expect(lines.slice(1).join("\n")).toContain(label);
-      expect(lines[1]).not.toContain("[2]");
+      expect(lines[1]).not.toContain("[F2]");
     }
   } finally { await stop(); db.close(); }
 });
@@ -141,7 +143,7 @@ test("the header height resizes with the terminal and keeps the body sized", asy
     const headerRows = () => {
       const lines = rows();
       return lines.findIndex((line, i) =>
-        i > 0 && !line.includes("LLM DECK") && !(line.includes("[1]") && line.includes("[3]")));
+        i > 0 && !line.includes("LLM DECK") && !(line.includes("[F1]") && line.includes("[F3]")));
     };
     expect(headerRows()).toBe(1);
 
@@ -151,14 +153,14 @@ test("the header height resizes with the terminal and keeps the body sized", asy
     expect(lines).toHaveLength(30);
     expect(lines[0]).toContain("LLM DECK");
     expect(lines[1]).toContain("状态大屏");
-    expect(lines[2]).not.toContain("[2]");
+    expect(lines[2]).not.toContain("[F2]");
     expect(headerRows()).toBe(2);
 
     term.resize(74, 24);
     await term.flush();
     lines = rows();
     expect(lines).toHaveLength(24);
-    expect(lines[1]).toContain("[1]状态");
+    expect(lines[1]).toContain("[F1]状态");
     expect(lines[1]).not.toContain("状态大屏");
     expect(headerRows()).toBe(2);
 
@@ -185,4 +187,63 @@ test("service is the fallback when mode is absent, and an offline API still rend
     expect(bar).toMatch(/等待引擎/);
     expect(Bun.stringWidth(bar)).toBe(120);
   } finally { await stop(); db.close(); }
+});
+
+test("Tab and Shift+Tab navigate independently of numeric presets, including in mock mode", async () => {
+  const state = snapshot();
+  const mock = startMock(state, () => {}, () => {}, () => {});
+  const power = createPowerController(DEFAULT_POWER_PRESETS, mock.power);
+  const { term, db, stop, rows } = await open(95, 32, state, power);
+  const key = async (key: string) => { term.mockInput.pressKey(key); await term.flush(); };
+  try {
+    expect(rows()[2]).toContain("档位 [1] 无限制");
+    let watts = state.gpu.watts!, mhz = state.host.mhz!;
+    for (const [index, cap, name] of [["2", 360, "均衡 360W/5.4G"],
+      ["3", 250, "低能耗 250W/4.2G"], ["4", 180, "静音 180W/3.2G"]] as const) {
+      await key(index);
+      expect(rows()[1]).toContain("▸[F1]");
+      expect(rows()[2]).toContain(`档位 [${index}] ${name}`);
+      expect(state.gpu.limitW).toBe(cap);
+      expect(state.gpu.watts!).toBeLessThan(watts);
+      expect(state.gpu.watts!).toBeLessThanOrEqual(cap);
+      expect(state.host.mhz!).toBeLessThan(mhz);
+      watts = state.gpu.watts!; mhz = state.host.mhz!;
+    }
+    await key("\x1b[Z"); // Shift+Tab in terminals without the Kitty keyboard protocol.
+    expect(rows()[1]).toContain("▸[F3]");
+    await key("\t");
+    expect(rows()[1]).toContain("▸[F1]");
+    await key("\t");
+    expect(rows()[1]).toContain("▸[F2]");
+    term.mockInput.pressKey("\t", { shift: true });
+    await term.flush();
+    expect(rows()[1]).toContain("▸[F1]");
+    await key("F2");
+    await key("1");
+    expect(rows()[1]).toContain("▸[F2]");
+    expect(rows()[2]).toContain("档位 [1] 无限制");
+    expect(state.gpu.limitW).toBe(450);
+    expect(state.gpu.watts!).toBeGreaterThan(watts);
+    expect(state.host.mhz!).toBeGreaterThan(mhz);
+  } finally { await stop(); mock.stop(); db.close(); }
+});
+
+test("switching and a partial failure remain visible without blocking the TUI", async () => {
+  const command = Promise.withResolvers<void>();
+  const power = createPowerController(DEFAULT_POWER_PRESETS, {
+    async gpu(_, __, changed) { await command.promise; changed(); },
+    cpu() { throw new Error("sudo -n 授权失败"); },
+  });
+  const { term, db, stop, rows } = await open(120, 32, snapshot(), power);
+  try {
+    term.mockInput.pressKey("2");
+    await term.flush();
+    expect(rows()[1]).toContain("切换中 · 档位 [2] 均衡");
+    term.mockInput.pressKey("\t");
+    await term.flush();
+    expect(rows()[0]).toContain("▸[F2]");
+    command.resolve();
+    await term.flush();
+    expect(rows()[1]).toContain("部分生效 · [2] CPU: sudo -n 授权失败");
+  } finally { command.resolve(); await stop(); db.close(); }
 });

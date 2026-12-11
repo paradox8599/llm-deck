@@ -15,7 +15,7 @@ function runMock() {
     processes: [],
     logs: [],
   };
-  const stop = startMock(
+  const { stop } = startMock(
     state,
     (point) => points.push(point),
     (row) => rows.push(row),
@@ -164,7 +164,7 @@ describe("startMock", () => {
     Date.now = () => at;
     try {
       const points: Point[] = [];
-      const stop = startMock(state, point => points.push(point), () => {}, line => {
+      const { stop } = startMock(state, point => points.push(point), () => {}, line => {
         if (line.endsWith(" Idle")) onIdle();
       });
       try {

@@ -1,3 +1,4 @@
+import type { PowerBackend } from "../power";
 import type { Engine, Point, RequestDetail, RequestRow, Snapshot, Status } from "../types";
 
 const model = "Qwen4-35B-A3B";
@@ -6,6 +7,7 @@ const cycle = 14_000;
 const gib = 1024;
 const contextLimit = 131_072;
 const slotTotal = 8;
+const defaultGpuW = 450, defaultCpuMhz = 5800;
 const round = Math.round;
 
 interface MockTask {
@@ -183,7 +185,9 @@ export function startMock(state: Snapshot, addPoint: (p: Point) => void, save: (
   log("strata  分配 KV 缓存 · Q8_0 · 131072 token context");
   log("strata  已载入 Qwen4-35B-A3B · RTX 4090 · 8 路 KV slots");
   let nextCompletion = 0, lastPhase = "", lastAt = now, gpuWh = 0, cpuWh = 0;
-  let previous = sample(now - origin);
+  let gpuLimit = defaultGpuW, cpuLimit = defaultCpuMhz;
+  const initial = sample(now - origin);
+  let previousWatts = initial.watts, previousCpuWatts = initial.cpuWatts;
   let maxTemp = 0;
   state.service = "本地模拟";
   // A simulated session has no managed service and no tunnel; keep the honest
@@ -192,22 +196,23 @@ export function startMock(state: Snapshot, addPoint: (p: Point) => void, save: (
   state.tunnel = "未托管";
   function tick() {
     const at = Date.now(), s = sample(at - origin);
+    const watts = Math.min(gpuLimit, s.watts * gpuLimit / defaultGpuW);
     state.processes = [
       { pid: 18426, name: "strata-worker", mib: round(s.vramGiB * gib - 36), gpu: round(s.gpu) },
       { pid: 2210, name: "nvidia-persistenced", mib: 36, gpu: 0 },
     ];
     const hours = Math.max(0, at - lastAt) / 3_600_000;
-    gpuWh += (s.watts + previous.watts) / 2 * hours;
-    cpuWh += (s.cpuWatts + previous.cpuWatts) / 2 * hours;
-    lastAt = at; previous = s;
+    gpuWh += (watts + previousWatts) / 2 * hours;
+    cpuWh += (s.cpuWatts + previousCpuWatts) / 2 * hours;
+    lastAt = at; previousWatts = watts; previousCpuWatts = s.cpuWatts;
     maxTemp = Math.max(maxTemp, s.temp);
     state.gpu = {
       name: "NVIDIA GeForce RTX 4090", util: s.gpu, bandwidth: s.bandwidth,
       usedMiB: s.vramGiB * gib, totalMiB: 24 * gib, temp: s.temp, peakTemp: maxTemp,
-      fan: s.fan, watts: s.watts, limitW: 450, coreMHz: s.coreMHz,
+      fan: s.fan, watts, limitW: gpuLimit, coreMHz: s.coreMHz,
       memMHz: 10501, pcie: "Gen4 ×16 / Gen4 ×16", throttleMask: "0x0000", limitedPct: 0, wh: gpuWh,
     };
-    state.host = { cpu: s.cpu, mhz: 4200 + 240 * Math.sin(at / 5000), watts: s.cpuWatts, wh: cpuWh,
+    state.host = { cpu: s.cpu, mhz: (4200 + 240 * Math.sin(at / 5000)) * cpuLimit / defaultCpuMhz, watts: s.cpuWatts, wh: cpuWh,
       totalMiB: 62 * gib, availableMiB: (62 - s.ramGiB) * gib, swapTotalMiB: 8192, swapUsedMiB: s.swapGiB * gib, lockedMiB: 288,
       loadavg: [round((0.18 + s.cpu / 32) * 100) / 100, round((0.16 + s.cpu / 36) * 100) / 100,
         round((0.14 + s.cpu / 40) * 100) / 100] };
@@ -231,5 +236,9 @@ export function startMock(state: Snapshot, addPoint: (p: Point) => void, save: (
   }
   tick();
   const timer = setInterval(tick, 500);
-  return () => clearInterval(timer);
+  const power: PowerBackend = {
+    gpu(watts, _, changed) { gpuLimit = watts ?? defaultGpuW; changed(); tick(); },
+    cpu(mhz, _, changed) { cpuLimit = mhz ?? defaultCpuMhz; changed(); tick(); },
+  };
+  return { stop: () => clearInterval(timer), power };
 }

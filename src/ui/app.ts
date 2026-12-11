@@ -1,5 +1,5 @@
 import { createCliRenderer, fg, StyledText, type BoxRenderable, type CliRenderer, type KeyEvent } from "@opentui/core";
-import { box, text, type Screen, type View } from "./layout";
+import { box, padDisplayEnd, text, type Screen, type View } from "./layout";
 import { overview, type OverviewState } from "./views/overview";
 import { requests, type RequestsState } from "./views/requests";
 import { system, type SystemState } from "./views/system";
@@ -7,8 +7,11 @@ import { requestModal } from "./components/modal";
 import { header } from "./components/header";
 import { palette as p } from "./theme";
 import type { RequestRow } from "../types";
+import type { PowerController, PowerKey } from "../power";
 
-type Sources = Pick<Screen, "state" | "db" | "series" | "exportCsv">;
+type Sources = Pick<Screen, "state" | "db" | "series" | "exportCsv"> & { power?: PowerController };
+const globalHints = " Tab 切页  1-4 功耗档位  q 退出";
+const hintDivider = "  │  ";
 export async function startUI(sources: Sources, exit: (error?: unknown) => void) {
   const renderer = await createCliRenderer({ screenMode: "alternate-screen", exitOnCtrlC: false, exitSignals: [],
     backgroundColor: p.bg, consoleMode: "disabled", targetFps: 60, maxFps: 60, useMouse: true });
@@ -30,7 +33,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   };
   const frame = box(s, { width: "100%", height: "100%", backgroundColor: p.bg });
   renderer.root.add(frame);
-  const head = header(s, tab);
+  const head = header(s, tab, sources.power);
   frame.add(head.root);
   const body = box(s, { flexGrow: 1, minHeight: 0 });
   frame.add(body);
@@ -56,9 +59,9 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
     if (modal || !view) return;
     head.update(tab);
     footer.content = Date.now() < noticeUntil ? ` ${notice}` : new StyledText([
-      fg(p.muted)(" 1-3 切页  q 退出"),
-      fg(p.rule)("  │  "),
-      fg(p.amber)(view.hints),
+      fg(p.muted)(globalHints),
+      fg(p.rule)(hintDivider),
+      fg(p.amber)(padDisplayEnd(view.hints, s.width - Bun.stringWidth(globalHints + hintDivider)).trimEnd()),
     ]);
     view.refresh();
   }
@@ -71,7 +74,15 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
         if (name !== "escape") return;
         modal.destroyRecursively(); modal = undefined; selected = undefined;
         frame.visible = true;
-      } else if (["1", "2", "3"].includes(name)) { tab = Number(name); rebuild(); }
+      } else if (name === "tab") {
+        tab = (tab - 1 + (k.shift ? 2 : 1)) % 3 + 1;
+        rebuild();
+      } else if (/^f[1-3]$/.test(name)) {
+        tab = Number(name.slice(1));
+        rebuild();
+      } else if (/^[1-4]$/.test(name)) {
+        void sources.power?.select(Number(name) as PowerKey).then(safeRefresh, exit);
+      }
       else view?.key(name);
       refresh();
     } catch (error) { exit(error); }
@@ -87,6 +98,7 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
     renderer.keyInput.off("keypress", key);
     renderer.off("resize", resize);
     view?.destroy?.();
+    view = undefined;
     renderer.destroy();
     await renderer.closed;
   };

@@ -17,3 +17,10 @@ binary = "cloudflared"
 [storage]
 data_dir = "./var/data"
 log_dir = "./var/log"
+
+# 可选：覆盖指定档位的字段，省略的字段沿用默认值。1 档固定恢复默认上限。
+# GPU 单位 W，CPU 单位 MHz；填 0 表示恢复该设备的默认上限。
+# [power_presets.2]
+# name = "均衡"
+# gpu_power_w = 360
+# cpu_max_mhz = 5400

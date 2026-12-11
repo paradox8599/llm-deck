@@ -42,7 +42,7 @@ async function setup(width: number, height: number, rows: number, modelCount = 8
     (error) => { throw error; },
   );
   await term.flush();
-  term.mockInput.pressKey("2");
+  term.mockInput.pressKey("F2");
   await term.flush();
   return { term, db, stop };
 }
@@ -181,7 +181,7 @@ test("Tab2 h/l match the arrows, wrapping periods and resetting the model and se
     expect(footer).toContain("h/l 时段 j/k 选择");
     expect(footer).toContain("Enter 详情");
     const fromFilteredSession = async (key: "left" | "right" | "h" | "l") => {
-      term.mockInput.pressKey("2");
+      term.mockInput.pressKey("F2");
       term.mockInput.pressKey("m");
       term.mockInput.pressKey("j");
       await term.flush();

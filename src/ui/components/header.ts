@@ -1,6 +1,7 @@
 import { StyledText, TextRenderable, bold, fg, t, type TextChunk } from "@opentui/core";
+import type { PowerController } from "../../power";
 import type { Snapshot } from "../../types";
-import { box, fmt, padDisplayEnd, type Screen } from "../layout";
+import { box, fmt, padDisplayEnd, text, type Screen } from "../layout";
 import { palette as p } from "../theme";
 
 /** Below this many columns the header takes two rows. */
@@ -70,18 +71,15 @@ function brandFallback(maxWidth: number): Line {
 
 function navLine(tab: number, full: boolean): Line {
   const chunks: TextChunk[] = [];
-  tabs.forEach((item, index) => {
+  const labels = tabs.map((item, index) => {
     if (index) chunks.push(...t`${"   "}`.chunks);
     const active = index === tab - 1;
-    const label = `[${index + 1}]${full ? " " : ""}${full ? item.full : item.short}`;
+    const label = `[F${index + 1}]${full ? " " : ""}${full ? item.full : item.short}`;
     const text = `${active ? "▸" : " "}${label}`;
     chunks.push(active ? bold(amber(text)) : muted(text));
+    return text;
   });
-  const raw = tabs.map((item, index) => {
-    const active = index === tab - 1;
-    return `${active ? "▸" : " "}[${index + 1}]${full ? " " : ""}${full ? item.full : item.short}`;
-  }).join("   ");
-  return { raw, content: new StyledText(chunks) };
+  return { raw: labels.join("   "), content: new StyledText(chunks) };
 }
 
 function metricLine(state: Snapshot, width: number): Line {
@@ -127,9 +125,10 @@ export interface HeaderView {
 /**
  * Shared top bar for every page. Wide terminals get one full-width row with
  * identity on the left, the active tab in the middle and live engine data on
- * the right; narrow terminals wrap the tabs onto a second row.
+ * the right; narrow terminals wrap the tabs onto a second row. Power status
+ * uses a separate row so errors can be read without hiding engine data.
  */
-export function header(s: Screen, initialTab: number): HeaderView {
+export function header(s: Screen, initialTab: number, power?: PowerController): HeaderView {
   const root = box(s, { width: "100%", flexShrink: 0, height: 1 });
   const row = box(s, { flexDirection: "row", width: "100%", height: 1, flexShrink: 0 });
   const pair = box(s, { flexDirection: "column", width: "100%", height: 2, flexShrink: 0 });
@@ -153,13 +152,14 @@ export function header(s: Screen, initialTab: number): HeaderView {
   const twoLeft = cell(pairRow, 1, "left");
   const twoRight = cell(pairRow, 1, "right");
   const twoNav = cell(pair, "100%", "center");
+  const powerRow = power ? text(s, root) : undefined;
 
   let tab = initialTab;
   function update(nextTab: number) {
     tab = nextTab;
     const width = Math.max(1, s.width);
     const wide = width >= WIDE_HEADER;
-    root.height = wide ? 1 : 2;
+    root.height = (wide ? 1 : 2) + (powerRow ? 1 : 0);
     row.visible = wide;
     pair.visible = !wide;
 
@@ -199,6 +199,7 @@ export function header(s: Screen, initialTab: number): HeaderView {
       twoRight.content = metricLine(s.state, rightWidth).content;
       twoNav.content = nav.content;
     }
+    if (power && powerRow) powerRow.content = powerLine(power, width);
     return root.height;
   }
 
@@ -208,4 +209,18 @@ export function header(s: Screen, initialTab: number): HeaderView {
     get height() { return root.height; },
     update,
   };
+}
+
+function powerLine(power: PowerController, width: number) {
+  const { active, pending, failure } = power.status;
+  const key = pending ?? failure?.key ?? active ?? 1;
+  const { name, gpuPowerW, cpuMaxMhz } = power.presets[key];
+  const label = `档位 [${key}] ${name}`;
+  const limits = [gpuPowerW === null ? "" : `${gpuPowerW}W`, cpuMaxMhz === null ? "" : `${cpuMaxMhz / 1000}G`]
+    .filter(Boolean).join("/");
+  if (pending !== undefined)
+    return new StyledText([amber(shorten(` 切换中 · ${label}`, width))]);
+  if (failure)
+    return new StyledText([error(shorten(` ${failure.partial ? "部分生效" : "切换失败"} · [${key}] ${failure.message}${active ? ` · 当前 [${active}]` : ""}`, width))]);
+  return new StyledText([cyan(shorten(` ${label}${limits ? ` ${limits}` : ""}`, width))]);
 }

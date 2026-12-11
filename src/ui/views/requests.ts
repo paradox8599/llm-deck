@@ -65,10 +65,9 @@ export function requests(s: Screen, pos: RequestsState): View {
   let page = maxPage;
   let count = 0, rows: RequestRow[] = [], models: string[] = [];
   function reset() { pos.offset = 0; pos.selected = 0; statsScroll.scrollTo(0); }
-  // The full hints with the global shortcuts take 101 terminal columns.
-  const roomy = s.width >= 101;
-  const hints = ["h/l 时段", "j/k 选择", "Enter 详情", "m 模型", "e CSV", "[/] 统计",
-    roomy ? "PgUp/Dn 翻页" : "PgUp/Dn", "g/G 首末"].join(roomy ? "  " : " ");
+  const hints = s.width >= 115
+    ? "h/l 时段  j/k 选择  Enter 详情  m 模型  e CSV  [/] 统计  PgUp/Dn 翻页  g/G 首末"
+    : "h/l 时段 j/k 选择 Enter 详情 m e CSV [/] PgUp/Dn g/G";
   return {
     root, hints,
     refresh() {

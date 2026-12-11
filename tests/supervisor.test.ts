@@ -8,6 +8,12 @@ import { LogTail, Supervisor, workerGroups } from "../src/supervisor";
 // SIGTERM path. Windows process-tree behaviour is covered by its own suite.
 const testPosix = process.platform === "win32" ? test.skip : test;
 
+async function waitForFixture(ready: () => boolean | Promise<boolean>) {
+  // Shell fixtures can take over a second to start on macOS in the full suite.
+  const deadline = performance.now() + 3_000;
+  while (!await ready() && performance.now() < deadline) await Bun.sleep(10);
+}
+
 testPosix("tunnel state follows individual connections; tunnel failure leaves the server managed", async () => {
   const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data: [] }) });
   const root = join(import.meta.dir, "../.local/tmp");
@@ -38,7 +44,7 @@ exit 23
   process.env.TUNNEL_TOKEN = ""; // Presence alone would make the fixture exit 9.
   try {
     await supervisor.start(true, new AbortController().signal);
-    for (let i = 0; i < 100 && states.at(-1) !== "已退出"; i++) await Bun.sleep(10);
+    await waitForFixture(() => states.at(-1) === "已退出");
     expect(states).toEqual(["连接中", "已连接", "已连接", "已连接", "重连中", "已连接", "已退出"]);
     expect(logs).toContain("cloudflared 已退出 (23)");
     expect(logs.join("\n")).not.toContain("arbitrary private diagnostic");
@@ -99,7 +105,7 @@ wait
   let finalPolls = 0;
   try {
     await supervisor.start(false, new AbortController().signal);
-    for (let i = 0; i < 100 && !await Bun.file(workerFile).exists(); i++) await Bun.sleep(10);
+    await waitForFixture(() => Bun.file(workerFile).exists());
     pid = Number(await Bun.file(workerFile).text());
     expect(pid).toBeGreaterThan(1);
   } finally {

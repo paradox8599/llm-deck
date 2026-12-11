@@ -23,7 +23,7 @@ for (const [width, height] of [[175, 55], [120, 40]] as const) {
       series: new TimeSeries(), exportCsv: () => "" }, error => { throw error; });
     try {
       await term.flush();
-      term.mockInput.pressKey("3");
+      term.mockInput.pressKey("F3");
       await term.flush();
       const frame = term.captureCharFrame();
       const rows = frame.trimEnd().split("\n");

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { platform } from "./platform";
+import { DEFAULT_POWER_PRESETS, type PowerKey, type PowerPresets } from "./power";
 
 export interface Config {
   listen: string;
@@ -15,6 +16,7 @@ export interface Config {
   tunnel: { enabled: boolean; binary: string; args: string[] };
   dataDir: string;
   logDir: string;
+  powerPresets: PowerPresets;
   /** Shared by the service log and its fragment snapshot, when assembling fragments. */
   runDir?: string;
 }
@@ -34,6 +36,29 @@ function strings(value: unknown, key: string): string[] {
   if (!Array.isArray(value) || !value.every(s => typeof s === "string"))
     throw new Error(`${key} 必须是字符串数组`);
   return value;
+}
+
+function powerPresets(root: unknown): PowerPresets {
+  const presets: Record<PowerKey, PowerPresets[PowerKey]> = { ...DEFAULT_POWER_PRESETS };
+  for (const [key, value] of Object.entries(table(root, "power_presets"))) {
+    if (!/^[1-4]$/.test(key)) throw new Error(`无效的功耗档位: ${key}`);
+    const index = Number(key) as PowerKey;
+    const path = `power_presets.${key}`;
+    const section = table(value, path);
+    const fallback = DEFAULT_POWER_PRESETS[index];
+    function limit(field: string, defaultValue: number | null) {
+      const value = section[field];
+      if (value === undefined) return defaultValue;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0
+        || (field === "cpu_max_mhz" && (!Number.isSafeInteger(value) || !Number.isSafeInteger(value * 1000))))
+        throw new Error(`${path}.${field} 必须是有效上限（0 表示不限制）`);
+      if (index === 1 && value !== 0) throw new Error(`${path}.${field} 必须为 0（1 档恢复默认上限）`);
+      return value === 0 ? null : value;
+    }
+    presets[index] = { name: text(section, "name", fallback.name),
+      gpuPowerW: limit("gpu_power_w", fallback.gpuPowerW), cpuMaxMhz: limit("cpu_max_mhz", fallback.cpuMaxMhz) };
+  }
+  return presets;
 }
 
 export function loadConfig(file?: string, listenOverride?: string): Config {
@@ -86,5 +111,6 @@ export function loadConfig(file?: string, listenOverride?: string): Config {
     },
     dataDir: resolve(dir, text(storage, "data_dir", "var/data")),
     logDir: resolve(dir, text(storage, "log_dir", "var/log")),
+    powerPresets: powerPresets(root.power_presets),
   };
 }

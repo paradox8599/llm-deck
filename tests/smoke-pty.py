@@ -20,14 +20,14 @@ import termios
 import time
 
 
-def check(columns, rows, by_signal):
+def check(columns, rows, exit_signal=None):
     master, slave = pty.openpty()
     def resize(width, height):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
 
     resize(columns, rows)
     before = termios.tcgetattr(slave)
-    command = ["run", "src/cli.ts", "--mock"] if by_signal else ["run", "mock"]
+    command = ["run", "src/cli.ts", "--mock"] if exit_signal else ["run", "mock"]
     proc = subprocess.Popen([sys.argv[1] if len(sys.argv) > 1 else "bun", *command], stdin=slave, stdout=slave,
                             stderr=slave, start_new_session=True,
                             env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"})
@@ -68,15 +68,18 @@ def check(columns, rows, by_signal):
     try:
         wait_for("LLM DECK")
         wait_for("最近请求")
+        wait_for("档位 [1] 无限制")
         if columns >= 100:
             assert re.search(r"[\u2801-\u28ff]", capture.decode(errors="replace")), "empty Braille plots"
             wait_for("峰")
         key(b"\r", "请求详情")
         if columns >= 100:
             wait_for("Checkpoints")
+        key(b"4")
+        key(b"\t")
         key(b"\x1b", "最近请求")
         tab_start = len(capture)
-        key(b"2", "模型统计")
+        key(b"\t", "模型统计")
         if columns >= 120:
             for column in ("累计 In / Out", "Prefill P50/P95", "Decode 均/P50", "输入 (缓存%)", "总耗时"):
                 wait_for(column, tab_start)
@@ -84,17 +87,18 @@ def check(columns, rows, by_signal):
         key(b"G")
         key(b"\r", "请求详情")
         key(b"\x1b", "模型统计")
-        key(b"3", "缓存快照")
+        key(b"\t", "缓存快照")
         if columns >= 100:
             wait_for("GPU%")
         key(b" ", "已暂停")
         resize(76, 29)
         os.kill(proc.pid, signal.SIGWINCH)
         drain(.3)
-        key(b"1", "最近请求")
+        key(b"\t", "最近请求")
+        key(b"4", "静音")
         key(b"r")
-        if by_signal:
-            os.kill(proc.pid, signal.SIGINT)
+        if exit_signal:
+            os.kill(proc.pid, exit_signal)
         else:
             os.write(master, b"q")
         deadline = time.monotonic() + 8
@@ -111,7 +115,7 @@ def check(columns, rows, by_signal):
             pass
         else:
             raise AssertionError("process group still exists")
-        print(f"PASS {columns}x{rows} mock: tabs, charts, modal, resize, {'SIGINT' if by_signal else 'q'}, terminal restored")
+        print(f"PASS {columns}x{rows} mock: tabs, charts, modal, resize, {exit_signal.name if exit_signal else 'q'}, terminal restored")
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -121,6 +125,6 @@ def check(columns, rows, by_signal):
 
 
 if __name__ == "__main__":
-    check(175, 55, True)
-    check(120, 40, False)
-    check(74, 28, False)
+    check(175, 55, signal.SIGINT)
+    check(120, 40)
+    check(74, 28, signal.SIGTERM)

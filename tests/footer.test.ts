@@ -6,11 +6,11 @@ import { TimeSeries } from "../src/store/timeseries";
 import { mountUI } from "../src/ui/app";
 import { palette } from "../src/ui/theme";
 
-const globalHints = " 1-3 切页  q 退出";
+const globalHints = " Tab 切页  1-4 功耗档位  q 退出";
 const divider = "  │  ";
 const overview = "h/l/r 时间窗  j/k 选择  Enter 详情";
 const wideRequests = "h/l 时段  j/k 选择  Enter 详情  m 模型  e CSV  [/] 统计  PgUp/Dn 翻页  g/G 首末";
-const compactRequests = "h/l 时段 j/k 选择 Enter 详情 m 模型 e CSV [/] 统计 PgUp/Dn g/G 首末";
+const compactRequests = "h/l 时段 j/k 选择 Enter 详情 m e CSV [/] PgUp/Dn g/G";
 const system = "Space 暂停/恢复日志  j/k 回看  PgUp/Dn 缓存与进程";
 
 for (const [width, height, overviewHints, requestHints] of [
@@ -29,7 +29,7 @@ for (const [width, height, overviewHints, requestHints] of [
     const lines = () => term.captureCharFrame().trimEnd().split("\n");
     const spans = () => term.captureSpans().lines[height - 1]!.spans;
     try {
-      for (const [key, hints] of [["1", overviewHints], ["2", requestHints], ["3", system]] as const) {
+      for (const [key, hints] of [["F1", overviewHints], ["F2", requestHints], ["F3", system]] as const) {
         term.mockInput.pressKey(key);
         await term.flush();
         const rows = lines();
@@ -41,7 +41,7 @@ for (const [width, height, overviewHints, requestHints] of [
         }
       }
 
-      term.mockInput.pressKey("2");
+      term.mockInput.pressKey("F2");
       const now = Date.now();
       setSystemTime(now);
       term.mockInput.pressKey("e");
@@ -50,7 +50,7 @@ for (const [width, height, overviewHints, requestHints] of [
       expect(spans().find(span => span.text === " 已导出 requests.csv")?.fg.equals(parseColor(palette.amber))).toBe(true);
 
       setSystemTime(now + 6000);
-      term.mockInput.pressKey("2");
+      term.mockInput.pressKey("F2");
       await term.flush();
       expect(lines()[height - 1]).toBe(globalHints + divider + requestHints);
     } finally { setSystemTime(); await stop(); db.close(); }

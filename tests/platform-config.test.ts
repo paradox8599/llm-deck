@@ -16,6 +16,34 @@ test("Windows binary names use the native executable and preserve drive and UNC 
   expect(resolveBinary("/opt/deck", "tool", false)).toBe("tool");
 });
 
+test("power presets have built-in defaults and accept per-field TOML overrides", () => {
+  const root = mkdtempSync(join(tmpdir(), "deck-power-config-"));
+  const cfg = join(root, "deck.toml");
+  try {
+    writeFileSync(cfg, "");
+    expect(loadConfig(cfg).powerPresets).toEqual({
+      1: { name: "无限制", gpuPowerW: null, cpuMaxMhz: null },
+      2: { name: "均衡", gpuPowerW: 360, cpuMaxMhz: 5400 },
+      3: { name: "低能耗", gpuPowerW: 250, cpuMaxMhz: 4200 },
+      4: { name: "静音", gpuPowerW: 180, cpuMaxMhz: 3200 },
+    });
+    writeFileSync(cfg, `[power_presets.2]
+name = "自定义"
+gpu_power_w = 280.5
+[power_presets.4]
+cpu_max_mhz = 0`);
+    expect(loadConfig(cfg).powerPresets).toMatchObject({
+      2: { name: "自定义", gpuPowerW: 280.5, cpuMaxMhz: 5400 },
+      3: { name: "低能耗", gpuPowerW: 250, cpuMaxMhz: 4200 },
+      4: { name: "静音", gpuPowerW: 180, cpuMaxMhz: null },
+    });
+    writeFileSync(cfg, "[power_presets.1]\ngpu_power_w = 250");
+    expect(() => loadConfig(cfg)).toThrow("1 档恢复默认上限");
+    writeFileSync(cfg, "[power_presets.2]\ncpu_max_mhz = 2.5");
+    expect(() => loadConfig(cfg)).toThrow("power_presets.2.cpu_max_mhz");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("fragment assembly snapshots only the selected files, with exact destination names", () => {
   const root = mkdtempSync(join(tmpdir(), "deck-fragments-"));
   const cfg = join(root, "deck.toml");

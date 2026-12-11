@@ -25,7 +25,7 @@ async function open(width: number, height: number, mock = true) {
   const state: Snapshot = { started: Date.now() - 360_000, service: "", gpu: {}, host: {},
     engine: { online: false, cache: [] }, processes: [], logs: [] };
   const db = new RequestStore(":memory:", state.started), series = new TimeSeries();
-  if (mock) startMock(state, p => series.add(p), r => db.put(r), () => {})();
+  if (mock) startMock(state, p => series.add(p), r => db.put(r), () => {}).stop();
   state.host.wh = 0.19;
   state.gpu.wh = 1.23;
   const stop = await mountUI(term.renderer, { state, db, series, exportCsv: () => "" }, error => { throw error; });
@@ -246,14 +246,14 @@ test("status meters show live readouts, ease fills in eighths, and release the f
     task.output = 0;
     await refresh();
     const rebuilt = animation();
-    term.mockInput.pressKey("2");
+    term.mockInput.pressKey("F2");
     await term.flush();
     expect(stopInterval).toHaveBeenCalledWith(rebuilt.timer);
     render.mockClear();
     rebuilt.frame();
     expect(render).not.toHaveBeenCalled();
 
-    term.mockInput.pressKey("1");
+    term.mockInput.pressKey("F1");
     await term.flush();
     task.output = 100;
     await refresh();
@@ -473,7 +473,7 @@ test("the chart time bar highlights the window and follows h/l and the arrows im
     expect(await step("r", 300_000)).toMatch(/【5m】.+12:59:56 — 13:04:56/);
     const timers = startInterval.mock.results.map(result => result.value);
     expect(timers).toHaveLength(9);
-    term.mockInput.pressKey("2");
+    term.mockInput.pressKey("F2");
     await term.flush();
     for (const timer of timers) expect(stopInterval).toHaveBeenCalledWith(timer);
   } finally {
