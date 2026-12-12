@@ -86,6 +86,7 @@ export interface Snapshot {
   /** How this session runs the service: managed, attached or simulated. */
   mode?: string;
   processes: GpuProcess[]; logs: string[];
+  events?: string[];
   /** Simulated-only lookup keyed by request id; absent in a real session. */
   requestDetail?: (id: string) => RequestDetail | undefined;
 }

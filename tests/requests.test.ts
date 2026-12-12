@@ -42,12 +42,12 @@ async function setup(width: number, height: number, rows: number, modelCount = 8
     (error) => { throw error; },
   );
   await term.flush();
-  term.mockInput.pressKey("F2");
+  term.mockInput.pressKey("F3");
   await term.flush();
   return { term, db, stop };
 }
 
-test("Tab2 shows the shared full-width request table and model statistics", async () => {
+test("F3 shows the shared full-width request table and model statistics", async () => {
   const { term, db, stop } = await setup(175, 55, 8);
   try {
     const frame = term.captureCharFrame(), rows = frame.trimEnd().split("\n");
@@ -89,7 +89,7 @@ test("Tab2 shows the shared full-width request table and model statistics", asyn
   } finally { await stop(); db.close(); }
 });
 
-test("Tab2 keeps every statistic at 120 columns by merging the outcome counts", async () => {
+test("F3 keeps every statistic at 120 columns by merging the outcome counts", async () => {
   const { term, db, stop } = await setup(120, 40, 20);
   try {
     const frame = term.captureCharFrame();
@@ -104,7 +104,7 @@ test("Tab2 keeps every statistic at 120 columns by merging the outcome counts", 
   } finally { await stop(); db.close(); }
 });
 
-test("Tab2 sizes the model card to the model count", async () => {
+test("F3 sizes the model card to the model count", async () => {
   const { term, db, stop } = await setup(120, 40, 7, 2);
   try {
     const rows = term.captureCharFrame().trimEnd().split("\n");
@@ -123,7 +123,7 @@ test("Tab2 sizes the model card to the model count", async () => {
   } finally { await stop(); db.close(); }
 });
 
-test("Tab2 drops detail columns on a narrow terminal and paginates", async () => {
+test("F3 drops detail columns on a narrow terminal and paginates", async () => {
   const { term, db, stop } = await setup(90, 30, 20);
   try {
     let frame = term.captureCharFrame(), rows = frame.trimEnd().split("\n");
@@ -172,7 +172,22 @@ test("Tab2 drops detail columns on a narrow terminal and paginates", async () =>
   } finally { await stop(); db.close(); }
 });
 
-test("Tab2 h/l match the arrows, wrapping periods and resetting the model and selection", async () => {
+test("browsing a paginated result keeps the selected request when a new one completes", async () => {
+  const { term, db, stop } = await setup(120, 32, 45);
+  try {
+    term.mockInput.pressKey("\x1b[6~");
+    await term.flush();
+    const selection = () => term.captureCharFrame().split("\n").find(line => line.includes("│ ▸"));
+    const selected = selection();
+    expect(selected).toBeDefined();
+    db.put({ id: "incoming", model: "new", status: "Done", ended: Date.now() });
+    term.mockInput.pressKey("x");
+    await term.flush();
+    expect(selection()).toBe(selected);
+  } finally { await stop(); db.close(); }
+});
+
+test("F3 h/l match the arrows, wrapping periods and resetting the model and selection", async () => {
   const { term, db, stop } = await setup(80, 24, 20);
   try {
     const state = () => term.captureCharFrame().split("\n")
@@ -181,7 +196,7 @@ test("Tab2 h/l match the arrows, wrapping periods and resetting the model and se
     expect(footer).toContain("h/l 时段 j/k 选择");
     expect(footer).toContain("Enter 详情");
     const fromFilteredSession = async (key: "left" | "right" | "h" | "l") => {
-      term.mockInput.pressKey("F2");
+      term.mockInput.pressKey("F3");
       term.mockInput.pressKey("m");
       term.mockInput.pressKey("j");
       await term.flush();
@@ -216,7 +231,7 @@ test("short request history replaces empty headers with guidance and keeps the f
     expect(frame()).toContain("此时段暂无请求 · 按 h/l 切换时段");
     expect(frame()).not.toMatch(/时间\s+状态/);
     seed(db, 1);
-    term.mockInput.pressKey("F2");
+    term.mockInput.pressKey("F3");
     await term.flush();
     expect(frame()).toMatch(/▸ .*Done\s+alpha/);
     term.mockInput.pressEnter();

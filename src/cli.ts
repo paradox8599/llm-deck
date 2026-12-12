@@ -8,7 +8,9 @@ import { createHardwarePower } from "./platform/power";
 import { loadConfig } from "./config";
 import { createPowerController, type PowerController } from "./power";
 import { RequestStore } from "./store/db";
+import { busyState } from "./store/history";
 import { pointFromSnapshot, TimeSeries } from "./store/timeseries";
+import { monitorEvents } from "./store/events";
 import { LogTail, RunLog, Supervisor } from "./supervisor";
 import { startGpu } from "./collectors/gpu";
 import { startHost } from "./collectors/host";
@@ -30,7 +32,7 @@ const help = `LLM Deck ${version} · 本地推理控制台
   --help           显示帮助
   --version        显示版本
 
-全屏: Tab/Shift+Tab 或 F1/F2/F3 切页，1-4 功耗档位，Enter 详情，Esc 返回，q 或 Ctrl-C 退出。`;
+全屏: Tab/Shift+Tab 或 F1–F4 切页，1-4 功耗档位，Enter 详情，Esc 返回，q 或 Ctrl-C 退出。`;
 
 async function main() {
   const restore = platform.initConsole();
@@ -88,13 +90,18 @@ async function run() {
       mode: args.mock ? "本地模拟" : attach ? "附着监控" : "托管服务",
       tunnel: args.mock || attach ? "未托管" : tunnelEnabled ? "待启动" : "未启用",
       engine: { online: false, cache: [] }, processes: [], get logs() { return tail.snapshot(); } };
+    const events = monitorEvents(state);
     const log = (line: string) => {
+      if (/失败|异常|不可用|断开|\b(error|failed|unavailable)\b/i.test(line)) events.add(line);
       if (runLog) runLog.write(line);
       else tail.push(`${new Date().toISOString()}  ${line}`);
     };
     const series = new TimeSeries();
     if (args.mock) {
-      const mock = startMock(state, p => series.add(p), r => db.put(r), log);
+      const mock = startMock(state, (p, busy) => {
+        series.add(p);
+        db.history.sample(p, busy);
+      }, r => db.put(r), log);
       stopMock = mock.stop;
       power = createPowerController(config.powerPresets, mock.power);
     } else {
@@ -114,7 +121,11 @@ async function run() {
         status => { state.tunnel = status; });
     }
     function record() {
-      series.add(pointFromSnapshot(state, Date.now()));
+      const point = pointFromSnapshot(state, Date.now());
+      series.add(point);
+      events.sample(power);
+      try { db.history.sample(point, busyState(state.engine)); }
+      catch (error) { log(`硬件历史写入失败：${error}`); }
     }
     record();
     sampler = setInterval(record, 500);

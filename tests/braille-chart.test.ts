@@ -49,9 +49,9 @@ describe("scaleFor", () => {
       .toMatchObject({ lo: 0, hi: 64 });
     expect(scaleFor([{ at: 0, swapGiB: 0.5 }], "swapGiB", 8))
       .toMatchObject({ lo: 0, hi: 8 });
-    // A peak above the ceiling is reported without moving the axis.
-    expect(scaleFor([{ at: 0, watts: 500 }], "watts", 450))
-      .toMatchObject({ lo: 0, hi: 450, peak: 500 });
+    // Lowering the preset must not flatten the previous load against the top edge.
+    expect(scaleFor([{ at: 0, watts: 396 }, { at: 1, watts: 125 }], "watts", 180))
+      .toMatchObject({ lo: 0, hi: 400, peak: 396, current: 125 });
   });
 
   test("uses a rounded ceiling above the peak when no capacity is known", () => {

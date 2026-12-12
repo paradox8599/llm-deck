@@ -35,20 +35,24 @@ for (const width of [175, 120, 115]) {
       expect(lines).toHaveLength(30);
       const bar = lines[0]!;
       expect(Bun.stringWidth(bar)).toBe(width);
-      for (const field of ["LLM DECK", "托管服务", "API ●", "▸[F1]", "[F2]", "[F3]"])
+      for (const field of ["LLM DECK", "API ●", "▸[F1]", "[F2]", "[F3]", "[F4]"])
         expect(bar).toContain(field);
+      expect(bar).not.toContain("[F5]");
+      if (width >= 120) expect(bar).toContain("托管服务");
       expect(bar).toMatch(/· \d\d:\d\d:\d\d/);
       expect(bar).toContain("Qwen4-35B-A3B");
       expect(bar).toContain("DECODE");
       expect(bar).toContain("52.3 tok/s");
-      if (width >= 140) {
-        expect(bar).toContain("状态大屏");
-        expect(bar).toContain("请求与统计");
-        expect(bar).toContain("缓存·进程·日志");
+      if (width >= 145) {
+        expect(bar).toContain("[F1] Dashboard");
+        expect(bar).toContain("[F2] 历史统计");
+        expect(bar).toContain("[F3] 请求记录");
+        expect(bar).toContain("[F4] 系统日志");
       } else {
-        expect(bar).toContain("[F1]状态");
-        expect(bar).toContain("[F2]请求");
-        expect(bar).toContain("[F3]缓存");
+        expect(bar).toContain("[F1]总览");
+        expect(bar).toContain("[F2]历史");
+        expect(bar).toContain("[F3]请求");
+        expect(bar).toContain("[F4]系统");
       }
       // The rate is flush right, so the first body row starts the next line.
       expect(bar.trimEnd()).toMatch(/tok\/s$|t\/s$/);
@@ -74,13 +78,13 @@ for (const [width, fullLabels] of [[114, true], [74, false]] as const) {
       expect(nav).toContain("[F2]");
       expect(nav).toContain("[F3]");
       if (fullLabels) {
-        expect(nav).toContain("状态大屏");
-        expect(nav).toContain("缓存·进程·日志");
+        expect(nav).toContain("Dashboard");
+        expect(nav).toContain("[F4] 系统日志");
       } else {
-        expect(nav).toContain("[F1]状态");
-        expect(nav).toContain("[F2]请求");
-        expect(nav).toContain("[F3]缓存");
-        expect(nav).not.toContain("状态大屏");
+        expect(nav).toContain("[F1]总览");
+        expect(nav).toContain("[F3]请求");
+        expect(nav).toContain("[F4]系统");
+        expect(nav).not.toContain("Dashboard");
       }
       expect(body).not.toContain("[F3]");
     } finally { await stop(); db.close(); }
@@ -123,7 +127,8 @@ for (const width of [175, 115, 50]) {
 test("the same header follows the active tab on every page", async () => {
   const { term, db, stop, rows } = await open(175, 30);
   try {
-    for (const [tab, label, marker] of [["F2", "本次", "▸[F2]"], ["F3", "缓存快照", "▸[F3]"], ["F1", "GPU 状态", "▸[F1]"]] as const) {
+    for (const [tab, label, marker] of [["F2", "每日统计", "▸[F2]"], ["F3", "模型统计", "▸[F3]"],
+      ["F4", "缓存快照", "▸[F4]"], ["F1", "综合运行统计", "▸[F1]"]] as const) {
       term.mockInput.pressKey(tab);
       await term.flush();
       const lines = rows();
@@ -152,7 +157,7 @@ test("the header height resizes with the terminal and keeps the body sized", asy
     let lines = rows();
     expect(lines).toHaveLength(30);
     expect(lines[0]).toContain("LLM DECK");
-    expect(lines[1]).toContain("状态大屏");
+    expect(lines[1]).toContain("Dashboard");
     expect(lines[2]).not.toContain("[F2]");
     expect(headerRows()).toBe(2);
 
@@ -160,15 +165,15 @@ test("the header height resizes with the terminal and keeps the body sized", asy
     await term.flush();
     lines = rows();
     expect(lines).toHaveLength(24);
-    expect(lines[1]).toContain("[F1]状态");
-    expect(lines[1]).not.toContain("状态大屏");
+    expect(lines[1]).toContain("[F1]总览");
+    expect(lines[1]).not.toContain("Dashboard");
     expect(headerRows()).toBe(2);
 
     term.resize(175, 24);
     await term.flush();
     lines = rows();
     expect(lines).toHaveLength(24);
-    expect(lines[0]).toContain("状态大屏");
+    expect(lines[0]).toContain("Dashboard");
     expect(headerRows()).toBe(1);
   } finally { await stop(); db.close(); }
 });
@@ -210,7 +215,7 @@ test("Tab and Shift+Tab navigate independently of numeric presets, including in 
       watts = state.gpu.watts!; mhz = state.host.mhz!;
     }
     await key("\x1b[Z"); // Shift+Tab in terminals without the Kitty keyboard protocol.
-    expect(rows()[1]).toContain("▸[F3]");
+    expect(rows()[1]).toContain("▸[F4]");
     await key("\t");
     expect(rows()[1]).toContain("▸[F1]");
     await key("\t");

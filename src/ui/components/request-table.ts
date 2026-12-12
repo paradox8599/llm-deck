@@ -1,5 +1,6 @@
 import type { BoxRenderable } from "@opentui/core";
 import { stageTime } from "../../store/db";
+import { dayLabel } from "../../store/history";
 import type { RequestRow } from "../../types";
 import { clipDisplay, clock, col, fmt, rate, text, type Screen } from "../layout";
 import { palette as p } from "../theme";
@@ -67,10 +68,14 @@ const columns: Column<RequestRow>[] = [
  * rows; the selected row is highlighted across the panel width and rows with
  * no record are left blank (no placeholder dash).
  */
-export function requestTable(s: Screen, parent: BoxRenderable, count: number) {
+export function requestTable(s: Screen, parent: BoxRenderable, count: number, width = s.width, dates = false) {
   const header = text(s, parent, 1, p.muted);
   const lines = Array.from({ length: count }, () => text(s, parent));
-  const line = tableFormat(s.width - 6, s.width, columns); // borders, padding, selection marker
+  const fields = dates && width >= 115 ? [
+    { ...columns[0], min: 14, cell: (r: RequestRow) => `${dayLabel(r.ended).slice(5)} ${clock(r.ended)}` },
+    ...columns.slice(1),
+  ] : columns;
+  const line = tableFormat(width - 6, width, fields); // borders, padding, selection marker
   return {
     /** `visible` caps how many of the reserved rows are shown, so a caller
      * whose table height shrinks (e.g. a taller stats card above it) collapses

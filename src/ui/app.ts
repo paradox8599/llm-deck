@@ -1,6 +1,7 @@
 import { createCliRenderer, fg, StyledText, type CliRenderer, type KeyEvent } from "@opentui/core";
 import { box, clipDisplay, text, type Screen, type View } from "./layout";
 import { overview, type OverviewState } from "./views/overview";
+import { history, type HistoryState } from "./views/history";
 import { requests, type RequestsState } from "./views/requests";
 import { system, type SystemState } from "./views/system";
 import { requestModal } from "./components/modal";
@@ -39,16 +40,21 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
   frame.add(body);
   const footer = text(s, frame, 1, p.amber);
   const home: OverviewState = { window: 1, selected: 0 };
-  const history: RequestsState = { period: 0, selected: 0, offset: 0 };
+  const past: HistoryState = {};
+  const records: RequestsState = { period: 0, selected: 0, offset: 0 };
   const sys: SystemState = { offset: 0 };
   let view: View | undefined;
   function rebuild() {
     view?.destroy?.();
     view?.root.destroyRecursively();
     s.width = Math.max(renderer.width, 1);
-    head.update(tab);
-    s.height = Math.max(1, renderer.height - head.height - 1);
-    view = tab === 1 ? overview(s, home) : tab === 2 ? requests(s, history) : system(s, sys);
+    s.height = Math.max(1, renderer.height - head.update(tab) - 1);
+    switch (tab) {
+      case 1: view = overview(s, home); break;
+      case 2: view = history(s, past); break;
+      case 3: view = requests(s, records); break;
+      default: view = system(s, sys);
+    }
     body.add(view.root);
     if (selected) {
       const offset = modal?.scroll.scrollTop ?? 0;
@@ -92,9 +98,9 @@ export async function mountUI(renderer: CliRenderer, sources: Sources, exit: (er
         modal.root.destroyRecursively(); modal = undefined; selected = undefined;
         frame.visible = true;
       } else if (name === "tab") {
-        tab = (tab - 1 + (k.shift ? 2 : 1)) % 3 + 1;
+        tab = (tab - 1 + (k.shift ? 3 : 1)) % 4 + 1;
         rebuild();
-      } else if (/^f[1-3]$/.test(name)) {
+      } else if (/^f[1-4]$/.test(name)) {
         tab = Number(name.slice(1));
         rebuild();
       } else if (/^[1-4]$/.test(name)) {

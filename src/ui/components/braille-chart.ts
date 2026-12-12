@@ -130,6 +130,8 @@ export function scaleFor(points: Point[], metric: Metric, limit?: number): Scale
   else if (metric === "temp") hi = 95;
   else if (metric === "coreMHz") hi = Math.max(1, Math.ceil((peak ?? 0) / 500)) * 500;
   else if (metric === "decode") hi = Math.max(1, Math.ceil(peak ?? 0));
+  // After reducing a power preset the visible window may still include the previous, higher load.
+  else if (metric === "watts" && capacity && peak != null && peak > capacity) hi = Math.ceil(peak / 50) * 50;
   else hi = capacity ?? niceCeil(peak ?? 0);
   return { lo: metric === "temp" ? 20 : 0, hi, current, peak, count };
 }

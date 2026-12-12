@@ -33,7 +33,8 @@ for (const [width, height, overviewHints, requestHints] of [
       const globalHints = width < 56 ? " Tab  q" : " Tab 切页  q 退出";
       const systemHints = width < 56 ? "Space 暂停  j/k 回看  PgUp/Dn"
         : width < 80 ? "Space 暂停日志  j/k 回看  PgUp/Dn 上方" : system;
-      for (const [key, hints] of [["F1", overviewHints], ["F2", requestHints], ["F3", systemHints]] as const) {
+      const historyHints = width >= 98 ? "j/k 日期  h/l 前后一天  PgUp/Dn 翻页  g 今日" : "j/k 日期  g 今日";
+      for (const [key, hints] of [["F1", overviewHints], ["F2", historyHints], ["F3", requestHints], ["F4", systemHints]] as const) {
         term.mockInput.pressKey(key);
         await term.flush();
         const rows = lines();
@@ -45,7 +46,7 @@ for (const [width, height, overviewHints, requestHints] of [
         }
       }
 
-      term.mockInput.pressKey("F2");
+      term.mockInput.pressKey("F3");
       const now = Date.now();
       setSystemTime(now);
       term.mockInput.pressKey("e");
@@ -54,7 +55,7 @@ for (const [width, height, overviewHints, requestHints] of [
       expect(spans().find(span => span.text === " 已导出 requests.csv")?.fg.equals(parseColor(palette.amber))).toBe(true);
 
       setSystemTime(now + 6000);
-      term.mockInput.pressKey("F2");
+      term.mockInput.pressKey("F3");
       await term.flush();
       expect(lines()[height - 1]).toBe(globalHints + divider + requestHints);
     } finally { setSystemTime(); await stop(); db.close(); }

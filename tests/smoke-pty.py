@@ -49,13 +49,16 @@ def check(columns, rows, exit_signal=None):
                 break
             capture.extend(data)
 
-    def wait_for(mark, offset=0):
+    def wait_for(mark, offset=0, ignore_spaces=False):
+        def normalize(data):
+            return data.replace(b" ", b"") if ignore_spaces else data
         def painted_text():
-            return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", capture[offset:])
+            return normalize(re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", capture[offset:]))
+        expected = normalize(mark.encode())
         deadline = time.monotonic() + 6
-        while mark.encode() not in painted_text() and time.monotonic() < deadline and proc.poll() is None:
+        while expected not in painted_text() and time.monotonic() < deadline and proc.poll() is None:
             drain(.1)
-        assert mark.encode() in painted_text(), (mark, painted_text().decode(errors="replace").strip()[:2000])
+        assert expected in painted_text(), (mark, painted_text().decode(errors="replace").strip()[:2000])
 
     def key(data, mark=None):
         offset = len(capture)
@@ -68,7 +71,10 @@ def check(columns, rows, exit_signal=None):
     try:
         wait_for("LLM DECK")
         wait_for("最近请求")
-        wait_for("档位 [1] 无限制")
+        wait_for("[1] 无限制")
+        wait_for("综合运行统计")
+        if columns >= 160:
+            wait_for("最近事件")
         if columns >= 100:
             assert re.search(r"[\u2801-\u28ff]", capture.decode(errors="replace")), "empty Braille plots"
             wait_for("峰")
@@ -78,11 +84,13 @@ def check(columns, rows, exit_signal=None):
         key(b"4")
         key(b"\t")
         key(b"\x1b", "最近请求")
+        key(b"\t", "每日统计")
         tab_start = len(capture)
         key(b"\t", "模型统计")
         if columns >= 120:
+            # The terminal only repaints changed cells, skipping spaces shared with F2.
             for column in ("累计 In / Out", "Prefill P50/P95", "Decode 均/P50", "输入 (缓存%)", "总耗时"):
-                wait_for(column, tab_start)
+                wait_for(column, tab_start, ignore_spaces=True)
         key(b"m")
         key(b"G")
         key(b"\r", "请求详情")
@@ -125,6 +133,6 @@ def check(columns, rows, exit_signal=None):
 
 
 if __name__ == "__main__":
-    check(175, 55, signal.SIGINT)
+    check(237, 70, signal.SIGINT)
     check(120, 40)
     check(74, 28, signal.SIGTERM)

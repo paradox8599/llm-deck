@@ -8,7 +8,7 @@ import { palette as p } from "../theme";
 const periods: Period[] = ["session", "today", "7d", "all"];
 const labels = ["本次", "今日", "7天", "全部"];
 const amber = fg(p.amber), muted = fg(p.muted);
-export interface RequestsState { period: number; model?: string; selected: number; offset: number }
+export interface RequestsState { period: number; model?: string; selected: number; offset: number; anchor?: RequestRow }
 
 const secs = (ms: number | null) => ms == null ? "—" : `${(ms / 1000).toFixed(2)}s`;
 const slash = (a: string, b: string) => `${a} / ${b}`;
@@ -58,11 +58,11 @@ export function requests(s: Screen, pos: RequestsState): View {
   root.add(list);
   const heading = text(s, list, 1, p.muted);
   const maxPage = Math.max(1, s.height - Math.min(6, maxStatsHeight) - 5);
-  const table = requestTable(s, list, maxPage);
+  const table = requestTable(s, list, maxPage, s.width, true);
   const statLine = tableFormat(s.width - 4, s.width, statColumns(s.width));
   let page = maxPage;
   let count = 0, rows: RequestRow[] = [], models: string[] = [];
-  function reset() { pos.offset = 0; pos.selected = 0; statsScroll.scrollTo(0); }
+  function reset() { pos.offset = 0; pos.selected = 0; pos.anchor = undefined; statsScroll.scrollTo(0); }
   const hints = s.width < 56 ? "Enter 详情  h/l 时段  e CSV"
     : s.width < 80 ? "h/l 时段  m 模型  Enter 详情  e CSV"
       : s.width < 115 ? "h/l 时段 j/k 选择 Enter 详情 m e CSV [/] PgUp/Dn g/G"
@@ -74,7 +74,16 @@ export function requests(s: Screen, pos: RequestsState): View {
       const all = s.db.stats(per);
       models = all.map((v) => v.model);
       const stats = all.filter((v) => !pos.model || v.model === pos.model);
-      count = stats.reduce((acc, v) => acc + v.count, 0);
+      const newCount = stats.reduce((acc, v) => acc + v.count, 0);
+      // Follow the head only at row zero. While browsing, a new completion must not change Enter's target.
+      if (pos.anchor && newCount !== count) {
+        const next = s.db.positionOf(pos.anchor, per, pos.model);
+        if (next != null) {
+          pos.offset += next - pos.selected;
+          pos.selected = next;
+        }
+      }
+      count = newCount;
       // Size the model card to the visible rows, floored at six and capped at
       // eight lines so a short list leaves the space to the request table.
       const statsHeight = Math.min(maxStatsHeight, Math.max(6, stats.length + 3));
@@ -84,6 +93,7 @@ export function requests(s: Screen, pos: RequestsState): View {
       pos.offset = Math.max(0, Math.min(pos.offset, count - page, pos.selected));
       if (pos.selected >= pos.offset + page) pos.offset = pos.selected - page + 1;
       rows = s.db.list(per, pos.model, page, pos.offset);
+      pos.anchor = pos.selected ? rows[pos.selected - pos.offset] : undefined;
       const period = ` 【${labels[pos.period]}】 `;
       const model = `模型: ${pos.model ?? "全部"}`;
       const tabs = labels.map((label, i) => i === pos.period ? period : ` ${label} `);
@@ -106,6 +116,7 @@ export function requests(s: Screen, pos: RequestsState): View {
       table.update(rows, pos.selected - pos.offset, empty, page);
     },
     key(name) {
+      if (["down", "up", "j", "k", "pageup", "pagedown", "g", "G"].includes(name)) pos.anchor = undefined;
       switch (name) {
         case "left": case "h": case "right": case "l": case "r": {
           const step = name === "left" || name === "h" ? -1 : 1;

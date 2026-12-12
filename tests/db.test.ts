@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { RequestStore, stageTime } from "../src/store/db";
+import { localDay } from "../src/store/history";
 import type { RequestRow } from "../src/types";
 
 const TMP_ROOT = join(import.meta.dir, "../.local/tmp");
@@ -30,6 +31,50 @@ function row(partial: Partial<RequestRow> & Pick<RequestRow, "id" | "model" | "e
 }
 
 describe("RequestStore", () => {
+  test("minute history splits at local midnight, survives restart and leaves outages blank", () => {
+    const midnight = new Date(2026, 6, 3).getTime();
+    const { store, path } = newStore(midnight - 10_000);
+    store.history.sample({ at: midnight - 10_000, watts: 360, gpu: 80 }, true);
+    store.history.sample({ at: midnight + 10_000, watts: 180, cpuWatts: 36, gpu: 20 }, false);
+    store.history.sample({ at: midnight + 20_000, watts: 180, gpu: 10 });
+    store.close();
+
+    const now = midnight + 30_000;
+    const next = new RequestStore(path, now);
+    openStores.push(next);
+    expect(next.report(now).periods[1]).toMatchObject({ monitored: 20_000, busy: 10_000, gpuWh: 1.5 });
+    expect(next.history.day(localDay(midnight, -1))).toMatchObject({ gpuWh: 1, cpuWh: null, monitored: 10_000 });
+    next.history.sample({ at: now, watts: 360, gpu: 50 });
+    next.history.sample({ at: now + 10_000, watts: 360 });
+    next.history.sample({ at: now + 180_000, watts: 180, gpu: 10 }, false);
+    next.history.sample({ at: now + 190_000, watts: 180 });
+    const report = next.report(now + 190_000);
+    expect(report.periods[0]).toMatchObject({ monitored: 20_000, observed: 10_000, busy: 0, gpuWh: 1.5 });
+    expect(report.periods[1]).toMatchObject({ monitored: 40_000, observed: 30_000, busy: 10_000, gpuWh: 3 });
+    expect(report.periods[3]).toMatchObject({ monitored: 50_000, busy: 20_000, gpuWh: 4 });
+    expect(next.history.points(midnight, now + 190_000)).toEqual([
+      { at: midnight, gpu: 50, watts: 300, cpuWatts: 36 }, { at: midnight + 60_000 },
+      { at: midnight + 180_000, gpu: 10, watts: 180 },
+    ]);
+  });
+
+  test("dashboard groups recent requests hourly and includes late measurements without counting them twice", () => {
+    const now = new Date(2026, 6, 3, 12, 20, 44).getTime();
+    const { store } = newStore(now - 6000);
+    store.put({ id: "a", model: "model", status: "Done", ended: now - 5000, input: 200, cached: 100, output: 10, decodeMs: 500 });
+    store.put({ id: "b", model: "model", status: "Error", ended: now - 86_400_001, decode: 800, output: 10 });
+    const before = store.report(now);
+    expect(before.periods.map(v => v.count)).toEqual([1, 1, 2, 2]);
+    expect(before.hours.reduce((n, h) => n + h.count, 0)).toBe(1);
+    expect(before.periods[3].decode).toBe(20);
+    store.put({ id: "c", model: "model", status: "Done", ended: now, input: 50, cached: 50, output: 10 });
+    const after = store.report(now);
+    expect(after.hours.at(-1)).toMatchObject({ count: 2, input: 250, output: 20 });
+    expect(after.periods[0].cacheRate).toBeCloseTo(0.6);
+    expect(after.periods[0].busy).toBe(0);
+    expect(after.periods[0].gpuWh).toBeNull();
+  });
+
   test("opens in WAL mode with synchronous NORMAL", () => {
     const { store } = newStore();
     const db = store.connection();

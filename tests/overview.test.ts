@@ -12,9 +12,9 @@ import { palette } from "../src/ui/theme";
 afterEach(() => setSystemTime());
 
 const plotTitles = [
-  ["Decode 速度", "MTP 接受率", "GPU 核心 / 带宽"],
-  ["GPU 核心频率", "GPU 功耗", "GPU 温度 / 风扇"],
-  ["CPU 利用率", "CPU 功耗", "RAM / Swap"],
+  ["Decode 速度", "MTP 接受率", "GPU 核心 / 带宽", "近24h 请求量"],
+  ["GPU 核心频率", "GPU 功耗", "GPU 温度 / 风扇", "近24h Token 用量"],
+  ["CPU 利用率 / 功耗", "RAM / Swap", "VRAM / KV", "近7天能耗"],
 ];
 const cells = (line: string) => line.split("│ │");
 const rightEdge = (cell: string) => Bun.stringWidth(cell.trimEnd());
@@ -34,7 +34,7 @@ async function open(width: number, height: number, mock = true) {
     async close() { await stop(); db.close(); } };
 }
 
-for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 15], [120, 40, 5], [80, 24, 3], [74, 28, 3]]) {
+for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 7], [120, 40, 5], [80, 24, 3], [74, 28, 3]]) {
   test(`${width}×${height}: requests fill the panel and selection is limited to its ${capacity} rows`, async () => {
     const { term, db, rows, close } = await open(width, height);
     try {
@@ -49,7 +49,8 @@ for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 15], [120, 40, 
       expect(lines[first]).toContain("▸");
       expect(Bun.stringWidth(lines[last]!)).toBe(width);
       const selected = term.captureSpans().lines[first]!.spans.find(span => span.text.includes("▸"));
-      expect(selected?.width).toBe(width - 4);
+      const tableWidth = Bun.stringWidth(lines[recent]!.match(/^┌[^┐]*┐/)![0]);
+      expect(selected?.width).toBe(tableWidth - 4);
 
       term.mockInput.pressArrow("up");
       await term.flush();
@@ -81,7 +82,7 @@ for (const [width, height, capacity] of [[175, 55, 5], [190, 66, 15], [120, 40, 
 }
 
 for (const [width, height, columnWidths] of [
-  [175, 55, [74, 54, 45]], [120, 40, [51, 37, 30]], [115, 55, [49, 35, 29]],
+  [175, 55, [74, 54, 45]], [120, 50, [51, 37, 30]], [115, 55, [49, 35, 29]],
 ] as const) {
   test(`${width}×${height}: status columns keep their order and widths, and IDLE keeps resident KV visible`, async () => {
     const { state, term, rows, close } = await open(width, height);
@@ -246,7 +247,7 @@ test("status meters show live readouts, ease fills in eighths, and release the f
     task.output = 0;
     await refresh();
     const rebuilt = animation();
-    term.mockInput.pressKey("F2");
+    term.mockInput.pressKey("F3");
     await term.flush();
     expect(stopInterval).toHaveBeenCalledWith(rebuilt.timer);
     render.mockClear();
@@ -304,7 +305,7 @@ test("GPU throttle status colors actual limits and board limits separately", asy
 
 test("narrow status cards stack inference, session, GPU and host in order", async () => {
   const width = 74;
-  const { rows, close } = await open(width, 66);
+  const { rows, close } = await open(width, 80);
   try {
     const lines = rows(), top = lines.findIndex(row => row.startsWith("┌─ 推理实时引擎"));
     expect(top).toBeGreaterThanOrEqual(0);
@@ -361,8 +362,8 @@ for (const width of [175, 115]) {
   });
 }
 
-test("wide matrix has three rows of three 8-line plots, one legend line and five canvas lines per plot", async () => {
-  const { rows, close } = await open(175, 55);
+test("wide dashboard pairs each row of three 8-line live plots with a historical plot", async () => {
+  const { rows, close } = await open(237, 70);
   try {
     const lines = rows(), start = lines.findIndex(line => line.startsWith("┌─ Decode 速度"));
     expect(cells(lines[start + 1]!)[0]).toContain("tok/s");
@@ -370,31 +371,43 @@ test("wide matrix has three rows of three 8-line plots, one legend line and five
     expect(recent - start - 1).toBe(24);
     for (const [index, titles] of plotTitles.entries()) {
       const row = start + index * 8, headers = lines[row]!.split("┐ ┌");
-      expect(headers).toHaveLength(3);
+      expect(headers).toHaveLength(4);
       titles.forEach((title, i) => expect(headers[i]).toContain(title));
       expect(lines[row + 1]!.match(/●/g)).toHaveLength(3);
       for (let i = row + 2; i <= row + 6; i++) expect(lines[i]).not.toMatch(/[●○]/);
       expect(lines.slice(row + 2, row + 7).join("\n")).toMatch(/[\u2801-\u28ff]/);
-      expect(lines[row + 7]!.split("┘ └")).toHaveLength(3);
+      expect(lines[row + 7]!.split("┘ └")).toHaveLength(4);
     }
     expect(cells(lines[start + 2]!)[2]!.match(/100%/g)).toHaveLength(1);
     expect(cells(lines[start + 10]!)[2]).toMatch(/95.+100%/);
-    expect(cells(lines[start + 18]!)[2]).toMatch(/62.+ 8\s+│$/);
+    expect(cells(lines[start + 18]!)[1]).toMatch(/62.+ 8\s*$/);
   } finally { await close(); }
 });
 
-test("a short wide terminal can scroll to all nine charts while keeping requests in place", async () => {
-  const { term, rows, close } = await open(120, 40);
-  try {
-    const initial = rows(), recent = initial.findIndex(line => line.includes("最近请求"));
-    expect(initial.join("\n")).not.toContain("RAM / Swap");
-    term.mockInput.pressKey("\x1b[6~");
-    await term.flush();
-    const moved = rows();
-    expect(moved.slice(0, recent).join("\n")).toContain("RAM / Swap");
-    expect(moved.slice(recent)).toEqual(initial.slice(recent));
-  } finally { await close(); }
-});
+for (const [width, height] of [[120, 40], [80, 24]]) {
+  test(`${width}×${height}: all plots and detailed status cards scroll above the pinned requests`, async () => {
+    const { term, rows, close } = await open(width, height);
+    try {
+      const initial = rows(), recent = initial.findIndex(line => line.includes("最近请求"));
+      expect(initial.join("\n")).toContain("推理与硬件");
+      expect(initial.join("\n")).toContain("综合运行统计");
+      let seen = initial.join("\n"), pages = 0;
+      while (!seen.includes("主机与服务") && pages < 10) {
+        term.mockInput.pressKey("\x1b[6~");
+        await term.flush();
+        const moved = rows();
+        expect(moved.slice(recent)).toEqual(initial.slice(recent));
+        seen += "\n" + moved.slice(0, recent).join("\n");
+        pages++;
+      }
+      for (const title of [...plotTitles.flat(), "推理实时引擎", "本次会话统计", "GPU 状态", "主机与服务"])
+        expect(seen).toContain(title);
+      for (let i = 0; i < pages; i++) term.mockInput.pressKey("\x1b[5~");
+      await term.flush();
+      expect(rows().join("\n")).toContain("推理与硬件");
+    } finally { await close(); }
+  });
+}
 
 test("all nine charts follow request selection and redraw markers as the window changes", async () => {
   const now = new Date(2026, 0, 2, 13, 4, 56, 789).getTime();
@@ -459,7 +472,7 @@ test("the chart time bar highlights the window and follows h/l and the arrows im
       return bar();
     };
 
-    expect(bar()).toMatch(/^ 实时走势  15s 【1m】 5m 15m 1h 6h 24h\s+13:03:56 — 13:04:56 · 左旧右新\s*$/);
+    expect(bar()).toMatch(/^ 实时走势  15s 【1m】 5m 15m 1h 6h 24h\s+13:03:56 — 13:04:56 · 左旧右新\s+历史趋势\s*$/);
     const spans = term.captureSpans().lines[barIndex]!.spans;
     expect(spans.find(span => span.text.includes("【1m】"))?.fg.equals(parseColor(palette.amber))).toBe(true);
     expect(spans.find(span => span.text.includes("15s"))?.fg.equals(parseColor(palette.muted))).toBe(true);
@@ -473,7 +486,7 @@ test("the chart time bar highlights the window and follows h/l and the arrows im
     expect(await step("r", 300_000)).toMatch(/【5m】.+12:59:56 — 13:04:56/);
     const timers = startInterval.mock.results.map(result => result.value);
     expect(timers).toHaveLength(9);
-    term.mockInput.pressKey("F2");
+    term.mockInput.pressKey("F3");
     await term.flush();
     for (const timer of timers) expect(stopInterval).toHaveBeenCalledWith(timer);
   } finally {

@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Period, RequestRow, Status } from "../types";
 import { withRequestRates } from "../request-rates";
+import { History } from "./history";
 
 /**
  * Aggregated per-model statistics over a period.
@@ -156,6 +157,7 @@ const STAGE_COLUMNS = [
  * never blocks readers and committed rows survive process restarts.
  */
 export class RequestStore {
+  readonly history: History;
   private readonly db: Database;
   private readonly sessionStart: number;
   private readonly insertRequest: ReturnType<Database["prepare"]>;
@@ -178,6 +180,7 @@ export class RequestStore {
     this.db.run(SCHEMA);
     this.migrate();
     this.sessionStart = sessionStart;
+    this.history = new History(this.db, sessionStart);
     // Deduplicate purely by request id: a repeated id never inserts a second
     // row and never rewrites the first one.
     this.insertRequest = this.db.prepare(
@@ -275,8 +278,24 @@ export class RequestStore {
     return this.queryRows(period, model, Date.now(), limit, offset);
   }
 
+  positionOf(row: RequestRow, period: Period, model?: string) {
+    const start = this.periodStart(period);
+    if (start != null && row.ended < start) return;
+    const query = `SELECT COUNT(*) AS n FROM requests WHERE (ended, id) > (?, ?)${model ? " AND model = ?" : ""}`;
+    const result = this.db.query(query).get(row.ended, row.id, ...(model ? [model] : [])) as { n: number };
+    return result.n;
+  }
+
   count(): number {
     return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM requests").get()!.n;
+  }
+
+  revision() {
+    return `${this.version}:${this.readDataVersion()}`;
+  }
+
+  report(now = Date.now()) {
+    return this.history.report(now, this.revision());
   }
 
   private queryRows(
@@ -411,15 +430,13 @@ export class RequestStore {
 
   close(): void {
     if (this.closed) return;
-    // `close()` alone releases the connection with `sqlite3_close_v2`, which
-    // keeps the database file open until every prepared statement created on
-    // this connection (the cached insert here, plus the Reconciler's own
-    // statements) is finalized or garbage collected. On Windows that leaves
-    // the file locked after close (EBUSY when the caller removes it), so
-    // finalize all outstanding statements and release the handle immediately
-    // with `sqlite3_close`.
-    this.db.close(true);
-    this.closed = true;
+    try {
+      this.history.flush();
+    } finally {
+      // Finalize cached statements immediately so Windows releases the file even on a failed write.
+      this.db.close(true);
+      this.closed = true;
+    }
   }
 
   private periodStart(period: Period, now: number = Date.now()): number | null {

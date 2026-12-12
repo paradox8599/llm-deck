@@ -1,20 +1,22 @@
 import { StyledText, bold, fg, t, type TextChunk } from "@opentui/core";
 import type { PowerController, PowerKey } from "../../power";
 import type { Snapshot } from "../../types";
-import { box, clipDisplay, fmt, text, type Screen } from "../layout";
+import { dayLabel } from "../../store/history";
+import { box, clipDisplay, clock, fmt, text, type Screen } from "../layout";
 import { palette as p } from "../theme";
 
 /** Below this many columns the header takes two rows. */
 export const WIDE_HEADER = 115;
 /** Full tab labels fit on one row from here on. */
-const FULL_LABELS_ONE_ROW = 140;
+const FULL_LABELS_ONE_ROW = 145;
 /** Two-row terminals still have room for the full tab labels above this. */
-const FULL_LABELS_TWO_ROWS = 96;
+const FULL_LABELS_TWO_ROWS = 80;
 
 const tabs = [
-  { full: "状态大屏", short: "状态" },
-  { full: "请求与统计", short: "请求" },
-  { full: "缓存·进程·日志", short: "缓存" },
+  { full: "Dashboard", short: "总览" },
+  { full: "历史统计", short: "历史" },
+  { full: "请求记录", short: "请求" },
+  { full: "系统日志", short: "系统" },
 ] as const;
 
 const cyan = fg(p.cyan), amber = fg(p.amber), muted = fg(p.muted), error = fg(p.error);
@@ -45,7 +47,7 @@ function leftCandidates(state: Snapshot, maxWidth: number) {
   const apiChunk = state.engine.online ? cyan(api) : error(api);
   const brand = piece("LLM DECK", bold(cyan("LLM DECK")));
   // A long mode must not evict the API state or the elapsed time.
-  const modeText = clipDisplay(mode, Math.max(4, maxWidth - 31));
+  const modeText = clipDisplay(mode, Math.max(8, maxWidth - 31));
   const withMode = piece(modeText, amber(modeText));
   const status = piece(api, apiChunk);
   const elapsed = uptime(state.started);
@@ -66,8 +68,9 @@ function brandFallback(maxWidth: number): Line {
 
 function navLine(tab: number, mode: "full" | "short" | "keys"): Line {
   const chunks: TextChunk[] = [];
+  const gap = mode === "full" ? "   " : "";
   const labels = tabs.map((item, index) => {
-    if (index) chunks.push(...t`${"   "}`.chunks);
+    if (index && gap) chunks.push(...t`${gap}`.chunks);
     const active = index === tab - 1;
     const name = mode === "full" ? ` ${item.full}` : mode === "short" ? item.short : "";
     const label = `[F${index + 1}]${name}`;
@@ -75,7 +78,7 @@ function navLine(tab: number, mode: "full" | "short" | "keys"): Line {
     chunks.push(active ? bold(amber(text)) : muted(text));
     return text;
   });
-  return { raw: labels.join("   "), content: new StyledText(chunks) };
+  return { raw: labels.join(gap), content: new StyledText(chunks) };
 }
 
 function metricLine(state: Snapshot, width: number): Line {
@@ -112,8 +115,6 @@ function metricLine(state: Snapshot, width: number): Line {
 
 export interface HeaderView {
   root: ReturnType<typeof box>;
-  /** Rows currently occupied by the header. */
-  height: number;
   /** Rebuild the fields for `tab` and the current terminal width; returns the height. */
   update(tab: number): number;
   destroy(): void;
@@ -169,7 +170,7 @@ export function header(s: Screen, initialTab: number, power?: PowerController): 
         if (delay <= 0) shown = undefined;
       }
     }
-    powerRow.content = powerLine(power, s.width, shown?.key);
+    powerRow.content = powerLine(power, s, shown?.key);
     if (delay > 0) powerTimer = setTimeout(updatePower, delay);
   }
 
@@ -178,18 +179,16 @@ export function header(s: Screen, initialTab: number, power?: PowerController): 
     tab = nextTab;
     const width = Math.max(1, s.width);
     const wide = width >= WIDE_HEADER;
-    root.height = (wide ? 1 : 2) + (powerRow ? 1 : 0);
+    const height = (wide ? 1 : 2) + (powerRow ? 1 : 0);
+    root.height = height;
     row.visible = wide;
     pair.visible = !wide;
 
-    // Below 140 the full labels would squeeze the live model/phase/rate, so
-    // keep the shorter tab names there. Two-row layouts shorten them only when
-    // the terminal is genuinely narrow.
     const labelsFull = wide ? width >= FULL_LABELS_ONE_ROW : width >= FULL_LABELS_TWO_ROWS;
-    const nav = navLine(tab, labelsFull ? "full" : width >= 33 ? "short" : "keys");
+    const nav = navLine(tab, labelsFull ? "full" : width >= 36 ? "short" : "keys");
 
     if (wide) {
-      const maxLeft = Math.max(8, width - Bun.stringWidth(nav.raw) - 22);
+      const maxLeft = Math.max(8, width - Bun.stringWidth(nav.raw) - 36);
       const left = leftCandidates(s.state, maxLeft).find((line) => Bun.stringWidth(line.raw) <= maxLeft)
         ?? brandFallback(maxLeft);
       const leftBlock = Bun.stringWidth(left.raw) + 1;
@@ -219,19 +218,19 @@ export function header(s: Screen, initialTab: number, power?: PowerController): 
       twoNav.content = nav.content;
     }
     updatePower();
-    return root.height;
+    return height;
   }
 
   update(initialTab);
   return {
     root,
-    get height() { return root.height; },
     update,
     destroy() { clearTimeout(powerTimer); },
   };
 }
 
-function powerLine(power: PowerController, width: number, pending?: PowerKey) {
+function powerLine(power: PowerController, s: Screen, pending?: PowerKey) {
+  const { width, state } = s;
   const { active, failure } = power.status;
   const key = pending ?? failure?.key ?? active;
   if (key === undefined) return new StyledText([muted(clipDisplay(" 当前档位未确认", width))]);
@@ -248,5 +247,20 @@ function powerLine(power: PowerController, width: number, pending?: PowerKey) {
     return new StyledText([error(width < Bun.stringWidth(prefix + retry) + 3
       ? clipDisplay(prefix + retry, width) : clipDisplay(detail, width - Bun.stringWidth(retry)) + retry)]);
   }
-  return new StyledText([cyan(clipDisplay(` ${label}${limits ? ` ${limits}` : ""}`, width))]);
+  const short = ` ${label}${limits ? ` ${limits}` : ""}`;
+  const now = Date.now();
+  const time = `${dayLabel(now)} ${clock(now)} `;
+  const info = `${state.engine.backend ?? ""}  ${state.service}  隧道 ${state.tunnel ?? "—"}    ${time}`;
+  const presets = ([1, 2, 3, 4] as const).map(k => {
+    const title = `[${k}] ${power.presets[k].name}${k === key && limits ? ` ${limits}` : ""}    `;
+    return piece(title, k === key ? bold(cyan(title)) : muted(title));
+  });
+  const names = join(presets, " 功耗档位  ", "");
+  const showAll = width >= 140 && Bun.stringWidth(names.raw + time) + 2 <= width;
+  const left = showAll ? names : { raw: short, content: new StyledText([cyan(clipDisplay(short, width))]) };
+  const room = width - Bun.stringWidth(left.raw);
+  const right = Bun.stringWidth(info) + 2 <= room ? info : time;
+  return room < Bun.stringWidth(right) + 2 ? left.content : new StyledText([
+    ...left.content.chunks, muted(" ".repeat(room - Bun.stringWidth(right)) + right),
+  ]);
 }

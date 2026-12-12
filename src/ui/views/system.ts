@@ -1,4 +1,4 @@
-import { box, clipDisplay, col, fmt, panel, scrollPane, text, type Screen, type View } from "../layout";
+import { box, clipDisplay, clock, col, fmt, panel, scrollPane, text, type Screen, type View } from "../layout";
 import { palette as p } from "../theme";
 
 export interface SystemState { paused?: string[]; offset: number }
@@ -57,7 +57,7 @@ export function system(s: Screen, pos: SystemState): View {
       const end = lines.length - pos.offset;
       tail.content = lines.slice(Math.max(0, end - capacity), end).map(line => clipDisplay(
         // Files retain the full ISO date; the live tail only needs the time.
-        line.replace(/^\d{4}-\d\d-\d\dT(\d\d:\d\d:\d\d)\.\d{3}Z/, "$1Z"), s.width - 4)).join("\n")
+        line.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/, stamp => clock(Date.parse(stamp))), s.width - 4)).join("\n")
         || (pos.paused ? "快照为空 · 按 Space 恢复实时日志" : "等待采集日志…");
     },
     key(name) {

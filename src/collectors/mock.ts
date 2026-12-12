@@ -157,7 +157,7 @@ function request(n: number, ended: number): RequestRow {
   };
 }
 
-export function startMock(state: Snapshot, addPoint: (p: Point) => void, save: (r: RequestRow) => void, log: (s: string) => void) {
+export function startMock(state: Snapshot, addPoint: (p: Point, busy: boolean) => void, save: (r: RequestRow) => void, log: (s: string) => void) {
   const now = Date.now();
   const origin = now - 3500;
   const details = new Map<string, RequestDetail>();
@@ -172,19 +172,31 @@ export function startMock(state: Snapshot, addPoint: (p: Point) => void, save: (
     }
     save(row);
   }
+  let gpuWh = 0, cpuWh = 0;
   // Seed long windows at coarse resolution; retain native 500 ms detail for short windows.
-  for (let at = now - 86_400_000; at < now; at += now - at > 900_000 ? 30_000 : 500) {
+  for (let at = now - 86_400_000; at < now;) {
+    const step = now - at > 900_000 ? 30_000 : 500;
     const { phase, task, mtp, prefill, ...metrics } = sample(at - origin);
-    addPoint({ at, ...metrics, kvPct: task.kvUsed / task.kvTotal * 100, mtp: mtp == null ? undefined : mtp * 100 });
+    if (at >= state.started) {
+      gpuWh += metrics.watts * step / 3_600_000;
+      cpuWh += metrics.cpuWatts * step / 3_600_000;
+    }
+    addPoint({ at, ...metrics, kvPct: task.kvUsed / task.kvTotal * 100, mtp: mtp == null ? undefined : mtp * 100 }, phase !== "Idle");
+    at += step;
   }
   for (const daysAgo of [9, 3, 1]) {
     for (let i = -8; i < 0; i++) remember(request(i, origin - daysAgo * 86_400_000 + i * cycle), i);
+  }
+  for (let h = 23; h > 0; h--) {
+    for (let i = 0; i < 3 + (h * 7) % 12; i++) {
+      remember(request(-h * 20 - i, origin - h * 3_600_000 + i * cycle), -h * 20 - i);
+    }
   }
   for (let i = -35; i < 0; i++) remember(request(i, origin + i * cycle), i);
   log("llama-swap  /v1/models 200 · 2 个模型");
   log("strata  分配 KV 缓存 · Q8_0 · 131072 token context");
   log("strata  已载入 Qwen4-35B-A3B · RTX 4090 · 8 路 KV slots");
-  let nextCompletion = 0, lastPhase = "", lastAt = now, gpuWh = 0, cpuWh = 0;
+  let nextCompletion = 0, lastPhase = "", lastAt = now;
   let gpuLimit = defaultGpuW, cpuLimit = defaultCpuMhz;
   const initial = sample(now - origin);
   let previousWatts = initial.watts, previousCpuWatts = initial.cpuWatts;

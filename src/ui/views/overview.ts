@@ -5,16 +5,25 @@ import { BrailleChart, type ChartMarker } from "../components/braille-chart";
 import { WIDE_HEADER } from "../components/header";
 import { recentRequests } from "../components/recent-requests";
 import { statusCards } from "../components/status-cards";
-import { box, clock, padDisplayEnd, padDisplayStart, panel, scrollPane, text, type Screen, type View } from "../layout";
+import { summaryTable, trendCard } from "../components/summary";
+import { box, clipDisplay, clock, fmt, gib, padDisplayEnd, padDisplayStart, panel, rate, scrollPane, text, type Screen, type View } from "../layout";
 import { palette as p } from "../theme";
 
-export interface OverviewState { window: number; selected: number }
+export interface OverviewState { window: number; selected: number; selectedId?: string }
 const bright = fg(p.text), amber = fg(p.amber), muted = fg(p.muted);
-const plots: [string, Metric, Metric?][] = [
-  ["Decode 速度", "decode"], ["MTP 接受率", "mtp"], ["GPU 核心 / 带宽", "gpu", "bandwidth"],
-  ["GPU 核心频率", "coreMHz"], ["GPU 功耗", "watts"], ["GPU 温度 / 风扇", "temp", "fan"],
-  ["CPU 利用率", "cpu"], ["CPU 功耗", "cpuWatts"], ["RAM / Swap", "ramGiB", "swapGiB"],
+type Plot = [string, Metric, Metric?];
+const decode: Plot = ["Decode 速度", "decode"];
+const mtp: Plot = ["MTP 接受率", "mtp"];
+const utilization: Plot = ["GPU 核心 / 带宽", "gpu", "bandwidth"];
+const frequency: Plot = ["GPU 核心频率", "coreMHz"];
+const power: Plot = ["GPU 功耗", "watts"];
+const temperature: Plot = ["GPU 温度 / 风扇", "temp", "fan"];
+const systemPlots: Plot[] = [
+  ["CPU 利用率 / 功耗", "cpu", "cpuWatts"], ["RAM / Swap", "ramGiB", "swapGiB"], ["VRAM / KV", "vramGiB", "kvPct"],
 ];
+// The three historical plots occupy the right column, or follow the key live metrics on smaller screens.
+const wideGrid = [decode, mtp, utilization, 0, frequency, power, temperature, 1, ...systemPlots, 2];
+const narrowGrid = [decode, utilization, power, 0, 1, 2, mtp, frequency, temperature, ...systemPlots];
 
 function timeRange(from: number, to: number) {
   const start = new Date(from), end = new Date(to);
@@ -50,44 +59,84 @@ function trackWidth(width: number, tracks: number, index: number) {
   return Math.floor(free * (index + 1) / tracks) - Math.floor(free * index / tracks);
 }
 
+function compactStatus(s: Screen, height: number) {
+  const root = panel(s, "推理与硬件", { width: s.width, height });
+  const lines = Array.from({ length: height - 2 }, () => text(s, root));
+  return { root, update() {
+    const { engine: e, gpu: g, host: h } = s.state, task = e.task;
+    const rows = [
+      `GPU ${fmt(g.util)}%  ${fmt(g.watts)} W  ${fmt(g.temp)}°C  VRAM ${gib(g.usedMiB)}/${gib(g.totalMiB)} GiB  ${g.name ?? ""}`,
+      `CPU ${fmt(h.cpu)}%  ${fmt(h.watts)} W  RAM ${gib(h.totalMiB == null || h.availableMiB == null ? undefined : h.totalMiB - h.availableMiB)}/${gib(h.totalMiB)} GiB  Swap ${gib(h.swapUsedMiB)} GiB`,
+      `Prefill ${fmt(e.prefill, 1)} t/s  Decode ${fmt(e.decode, 1)} t/s  MTP ${rate(e.mtp)}  排队 ${fmt(task?.queued)}`,
+      `输入 ${fmt(task?.input)}  缓存 ${fmt(task?.cached)}  输出 ${fmt(task?.output)}  KV ${fmt(task?.kvUsed)}/${fmt(task?.kvTotal)} tok`,
+    ];
+    lines.forEach((el, i) => { el.content = clipDisplay(rows[i], s.width - 4); });
+  } };
+}
+
 export function overview(s: Screen, pos: OverviewState): View {
   const gap = 1;
   const root = box(s, { width: s.width, height: s.height, gap });
   const wide = s.width >= WIDE_HEADER;
-  const columns = wide ? 3 : s.width >= 80 ? 2 : 1;
-  const statusHeight = 17, plotHeight = 8;
-  const topHeight = wide ? statusHeight : 3 * statusHeight + 2 * gap;
-  const timeBarHeight = 1;
-  const bandHeight = timeBarHeight + Math.ceil(plots.length / columns) * plotHeight;
-  const contentHeight = topHeight + gap + bandHeight;
+  const columns = s.width >= 140 ? 4 : wide ? 3 : s.width >= 80 ? 2 : 1;
+  const grid = columns === 4 ? wideGrid : narrowGrid;
+  const chartRows = grid.length / columns;
   const minRecentHeight = Math.min(wide ? 9 : 7, Math.max(5, s.height - 4));
-  // Preserve live requests when the status and chart area needs to scroll.
-  const topInset = wide && s.height > contentHeight + gap + minRecentHeight ? 1 : 0;
+  const maxViewport = s.height - minRecentHeight - gap;
+  const cardsHeight = wide ? 17 : 53;
+  const summaryHeight = 7;
+  const minPlotHeight = 5;
+  const chartSpace = maxViewport - summaryHeight - 2 * gap - 1; // exclude the range bar
+  // Keep a live snapshot and the period totals together if full cards would push all charts off screen.
+  const compact = chartSpace < cardsHeight + minPlotHeight;
+  const snapshotHeight = Math.max(4, Math.min(6, maxViewport - summaryHeight - gap));
+  const topHeight = compact ? snapshotHeight : cardsHeight;
+  const chartRoom = chartSpace - topHeight;
+  const plotHeight = Math.max(minPlotHeight, Math.min(8, Math.floor(chartRoom / (compact ? 2 : chartRows))));
+  const bandHeight = 1 + chartRows * plotHeight;
+  const contentHeight = topHeight + summaryHeight + bandHeight + 2 * gap + (compact ? cardsHeight + gap : 0);
+  // Give spare lines to the pinned requests rather than showing part of the next plot row.
+  const visibleRows = Math.min(chartRows, Math.floor(chartRoom / plotHeight));
+  const spare = visibleRows > 0 ? chartRoom - visibleRows * plotHeight : 0;
+  const topInset = wide && spare > 0 ? 1 : 0;
   root.paddingTop = topInset;
-  const room = s.height - topInset - gap;
-  const recentHeight = Math.max(0, Math.min(room - 1, Math.max(minRecentHeight, room - contentHeight)));
+  const recentHeight = Math.max(0, Math.min(s.height - gap - 1, minRecentHeight + spare - topInset));
   const content = box(s, { width: s.width, height: contentHeight, flexShrink: 0, gap });
-  const needsScroll = contentHeight > room - recentHeight;
+  const needsScroll = contentHeight > maxViewport - spare;
   const viewport = needsScroll ? scrollPane(s, root) : undefined;
   (viewport ?? root).add(content);
 
-  const top = box(s, { flexDirection: wide ? "row" : "column", width: s.width, height: topHeight, gap, flexShrink: 0 });
-  content.add(top);
+  const details = box(s, { flexDirection: wide ? "row" : "column", width: s.width, height: cardsHeight, gap, flexShrink: 0 });
   const available = s.width - 2 * gap;
   const inference = wide ? Math.round(available * 0.43) : s.width;
   const gpu = wide ? Math.round(available * 0.31) : s.width;
   const cards = statusCards(s, { inference, gpu, host: wide ? available - inference - gpu : s.width });
-  for (const column of cards.columns) top.add(column);
+  for (const column of cards.columns) details.add(column);
+  const snapshot = compact ? compactStatus(s, snapshotHeight) : undefined;
+  content.add(snapshot?.root ?? details);
+  const summary = summaryTable(s, "综合运行统计", 4);
+  content.add(summary.root);
 
   const band = box(s, { width: s.width, height: bandHeight, flexShrink: 0 });
   content.add(band);
-  const rangeBar = text(s, band, timeBarHeight);
+  if (snapshot) content.add(details);
+  const rangeBar = text(s, band);
   const charts: BrailleChart[] = [];
-  for (let first = 0; first < plots.length; first += columns) {
+  const trends: ReturnType<typeof trendCard>[] = [];
+  const historyWidth = columns === 4 ? trackWidth(s.width, columns, 3) : 0;
+  for (let y = 0; y < chartRows; y++) {
     const row = box(s, { flexDirection: "row", width: s.width, height: plotHeight, gap: 1, flexShrink: 0 });
     band.add(row);
-    for (const [i, [title, a, b]] of plots.slice(first, first + columns).entries()) {
+    for (let i = 0; i < columns; i++) {
       const width = trackWidth(s.width, columns, i);
+      const plot = grid[y * columns + i];
+      if (typeof plot === "number") {
+        const trend = trendCard(s, width, plotHeight, plot);
+        row.add(trend.root);
+        trends.push(trend);
+        continue;
+      }
+      const [title, a, b] = plot;
       const card = panel(s, title, { width, height: plotHeight });
       row.add(card);
       const chart = new BrailleChart(s.renderer, Math.max(1, width - 4), plotHeight - 2, a, b);
@@ -96,13 +145,23 @@ export function overview(s: Screen, pos: OverviewState): View {
     }
   }
 
-  const recent = recentRequests(s, recentHeight);
-  root.add(recent.root);
+  const bottom = box(s, { width: s.width, height: recentHeight, flexDirection: "row", gap, flexShrink: 0 });
+  root.add(bottom);
+  const eventsWidth = s.width >= 160 ? historyWidth : 0;
+  const tableWidth = s.width - (eventsWidth ? eventsWidth + gap : 0);
+  const recent = recentRequests(s, recentHeight, tableWidth);
+  bottom.add(recent.root);
+  const events = eventsWidth ? panel(s, "最近事件", { width: eventsWidth, height: recentHeight }) : undefined;
+  if (events) bottom.add(events);
+  const eventLines = events ? text(s, events, Math.max(1, recentHeight - 2)) : undefined;
   let rows: RequestRow[] = [];
-  const select = (index: number) => { pos.selected = Math.max(0, Math.min(index, rows.length - 1)); };
+  const select = (index: number) => {
+    pos.selected = Math.max(0, Math.min(index, rows.length - 1));
+    pos.selectedId = pos.selected ? rows[pos.selected]?.id : undefined;
+  };
   return {
     root, hints: s.width < 56 ? "Enter 详情  h/l 时间窗  PgUp/Dn"
-      : s.width < 80 ? "h/l 时间窗  Enter 详情  PgUp/Dn 图区"
+      : s.width < 90 ? "h/l 时间窗  Enter 详情  PgUp/Dn 图区"
         : `h/l/r 时间窗  j/k 选择  Enter 详情${needsScroll ? "  PgUp/Dn 图区" : ""}`,
     destroy() {
       cards.destroy();
@@ -111,14 +170,25 @@ export function overview(s: Screen, pos: OverviewState): View {
     refresh() {
       const stats = s.db.sessionStats();
       cards.update(stats);
+      snapshot?.update();
       const win = WINDOWS[pos.window]!, to = Date.now(), from = to - WINDOW_MS[win];
       const points = s.series.read(win, to);
-      rangeBar.content = timeBar(s.width, win, from, to);
+      const range = timeBar(s.width - historyWidth, win, from, to);
+      rangeBar.content = historyWidth ? new StyledText([...range.chunks, fg(p.cyan)("   历史趋势")]) : range;
+      const report = s.db.report(to);
+      summary.update(report.periods);
+      for (const trend of trends) trend.update(report);
+      if (eventLines) {
+        const lines = s.state.events ?? [];
+        eventLines.content = lines.slice(0, recentHeight - 2).map(line => clipDisplay(line, eventsWidth - 4)).join("\n") || "等待服务事件…";
+      }
       const { gpu, host } = s.state;
-      const limits = { watts: gpu.limitW, ramGiB: host.totalMiB == null ? undefined : host.totalMiB / 1024,
+      const limits = { watts: gpu.limitW, vramGiB: gpu.totalMiB == null ? undefined : gpu.totalMiB / 1024,
+        ramGiB: host.totalMiB == null ? undefined : host.totalMiB / 1024,
         swapGiB: host.swapTotalMiB == null ? undefined : host.swapTotalMiB / 1024 };
       rows = s.db.list("all", undefined, recent.capacity);
-      select(pos.selected);
+      const selected = pos.selectedId ? rows.findIndex(r => r.id === pos.selectedId) : -1;
+      select(selected < 0 ? pos.selected : selected);
       const row = rows[pos.selected];
       let marker: ChartMarker | undefined;
       if (row) {
@@ -128,7 +198,7 @@ export function overview(s: Screen, pos: OverviewState): View {
       }
       for (const chart of charts) chart.update(points, from, to, limits, marker);
       recent.update(rows, pos.selected, padDisplayEnd(
-        `最新 ${rows.length} / 共 ${s.db.count()} 条    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, s.width - 4));
+        `最新 ${rows.length} / 共 ${report.periods[3].count} 条    本次 ${stats.count} 请求 · ${stats.done} 完成    曲线 ${win}`, tableWidth - 4));
     },
     key(name) {
       if (name === "left" || name === "h") pos.window = (pos.window + WINDOWS.length - 1) % WINDOWS.length;
